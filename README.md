@@ -546,7 +546,7 @@ Please use the [GitHub Issues](https://github.com/I-Synergy/NugetPackageManager/
 
 ### Development Setup
 
-**Prerequisites:** Node.js 19+, npm, and .NET SDK 10+ (the `NugetPackageManager.Core*` projects target `net10.0`)
+**Prerequisites:** Node.js 19+, npm, and exactly **.NET SDK 11.0.101** — `global.json` pins it with `rollForward: disable`, so no other SDK version will build this repository. The `NugetPackageManager.Core*` projects still target `net10.0`; their tests roll forward to the .NET 11 runtime that ships with the SDK, so no separate .NET 10 runtime is needed.
 
 ```bash
 # 1. Clone the repository

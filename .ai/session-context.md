@@ -11,7 +11,7 @@
 ## Completed: False "blocked" updates in the outdated scan (2026-12-08)
 
 Plan `.ai/plans/fix-false-blocked-updates.md`; record `.ai/completed/fix-false-blocked-updates.md`.
-Branch `claude/fix-false-blocked-updates-afce24`, committed, not pushed. Written by Claude Code.
+Branch `claude/fix-false-blocked-updates-afce24` (PR #65). Written by Claude Code.
 
 - **Rule**: assets targets are never merged. A row is constrained by its own projects' targets for
   its frameworks, plus projects that get the package through a project reference or central
@@ -21,7 +21,13 @@ Branch `claude/fix-false-blocked-updates-afce24`, committed, not pushed. Written
 - **Preflight**: the batch check runs per framework with the same rules.
 - **Known limits**: a sibling project's purely transitive use is ignored without pinning;
   restore with rollback remains the safety net.
-- **Open**: `npm audit` fails on dev dependencies (16 advisories), unrelated to this change.
+
+---
+
+## Completed: npm advisory cleanup (2026-12-08)
+
+`npm run quality` failed at **Dependency audit** (16 advisories, 1 critical). Record:
+`.ai/completed/npm-audit-advisories.md`. Gate passes 8/8.
 
 ---
 
