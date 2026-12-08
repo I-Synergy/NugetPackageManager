@@ -273,8 +273,8 @@ npm run quality:coverage # same, and writes coverage/lcov.info for the SonarClou
 npm run package          # produce .vsix in releases/
 ```
 
-Requirements: Node.js 19+ (for `globalThis.crypto.randomUUID()`), .NET SDK 10+ (the sidecar
-targets `net10.0` with `RollForward=LatestMajor`, so the same build runs on 10 and 11), and the
+Requirements: Node.js 19+ (for `globalThis.crypto.randomUUID()`), exactly .NET SDK 11.0.101 (pinned in `global.json`; the sidecar
+targets `net10.0` with `RollForward=LatestMajor`, so the same build runs on the 10 and 11 runtimes), and the
 `dotnet` CLI on PATH — the extension
 also shells out to it for restore, install/update, vulnerability and target-framework work.
 

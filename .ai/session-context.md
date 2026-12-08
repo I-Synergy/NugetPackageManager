@@ -8,6 +8,13 @@
 
 ---
 
+## Completed: npm advisory cleanup (2026-12-08)
+
+`npm run quality` failed at **Dependency audit** (16 advisories, 1 critical). Record:
+`.ai/completed/npm-audit-advisories.md`. Gate passes 8/8.
+
+---
+
 ## Completed: CPM benchmark re-run on .NET 10 (2026-11-11)
 
 Request: re-run the TypeScript-vs-.NET CPM benchmark now that the sidecar targets net10.0.

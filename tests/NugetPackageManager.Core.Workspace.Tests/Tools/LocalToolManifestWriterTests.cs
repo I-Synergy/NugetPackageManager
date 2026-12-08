@@ -37,7 +37,7 @@ public class LocalToolManifestWriterTests
         var document = await LocalToolManifestReader.ReadAsync(path);
         Assert.IsTrue(document.IsValid);
         Assert.AreEqual("6.0.0", document.FindTool(ToolName)!.Version);
-        Assert.AreEqual("8.0.10", document.FindTool("dotnet-ef")!.Version);
+        Assert.AreEqual("11.0.1", document.FindTool("dotnet-ef")!.Version);
         Assert.IsTrue(document.FindTool("dotnet-ef")!.Pinned);
         Assert.HasCount(3, document.Tools);
     }

@@ -9,8 +9,9 @@
 //        -> compile tests -> tests -> npm audit.
 // With --coverage the test step writes coverage/lcov.info for the SonarCloud scan in CI.
 //
-// The C# steps are skipped with a warning when no .NET SDK (9.0.200+ for the .slnx solution)
-// is available, so the gate still works on a machine without it.
+// The C# steps are skipped with a warning when no usable .NET SDK is available, so the gate still
+// works on a machine without it. global.json pins exactly SDK 11.0.101: without that version the
+// steps are skipped, so a PASS there does not cover the C# half.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
