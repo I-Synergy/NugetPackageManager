@@ -11,7 +11,7 @@
 ## Completed: npm advisory cleanup (2026-12-08)
 
 `npm run quality` failed at **Dependency audit** (16 advisories, 1 critical). Record:
-`.ai/completed/npm-audit-advisories.md`. Gate passes 8/8; not pushed, no PR.
+`.ai/completed/npm-audit-advisories.md`. Gate passes 8/8.
 
 ---
 
