@@ -8,4 +8,11 @@ public sealed record CpmVersionResolution(
     string Version,
     string Condition,
     string ConditionLabel,
-    bool Matched);
+    bool Matched)
+{
+    /// <summary>
+    /// Every requested target framework that resolved to this version line. Empty when the
+    /// frameworks were not supplied, so a caller must not read it as "no framework".
+    /// </summary>
+    public IReadOnlyList<string> Tfms { get; init; } = [];
+}

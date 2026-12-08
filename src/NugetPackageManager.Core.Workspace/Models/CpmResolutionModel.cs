@@ -20,4 +20,8 @@ public sealed record CpmResolutionModel
 
     [JsonPropertyName("Matched")]
     public required bool Matched { get; init; }
+
+    /// <summary>Every requested framework this line applies to; empty when the frameworks are unknown.</summary>
+    [JsonPropertyName("Tfms")]
+    public IReadOnlyList<string> Tfms { get; init; } = [];
 }
