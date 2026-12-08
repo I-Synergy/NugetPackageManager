@@ -213,9 +213,12 @@ public sealed class NdjsonServer : IDisposable
         }
         catch (Exception ex)
         {
-            await error.WriteLineAsync(string.Create(
+            var diagnostic = string.Create(
                 CultureInfo.InvariantCulture,
-                $"request {request.Id} ({request.Method}) failed: {ex}")).ConfigureAwait(false);
+                $"request {request.Id} ({request.Method}) failed: {ex}");
+
+            // No cancellation token: a failure must reach the host's log even during shutdown.
+            await error.WriteLineAsync(diagnostic.AsMemory(), CancellationToken.None).ConfigureAwait(false);
             await WriteErrorAsync(request.Id, "internalError", ex.Message, cancellationToken).ConfigureAwait(false);
         }
         finally
