@@ -3,6 +3,7 @@
 ## Runtime & Language
 
 - **Runtime**: Node.js v19+ (host), Browser (webview), .NET 10 (sidecar core, `net10.0` with `RollForward=LatestMajor`)
+- **Build SDK**: exactly .NET SDK 11.0.101 (`global.json`, `rollForward: disable`); no separate .NET 10 runtime is needed for the tests
 - **Languages**: TypeScript 5.x (`strict: true`) for the extension; C# (`LangVersion=latest`, nullable enabled, warnings as errors) for the core
 - **Node.js requirement**: v19+ for `globalThis.crypto.randomUUID()`
 
