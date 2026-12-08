@@ -8,6 +8,14 @@
 
 ---
 
+## Completed: SonarCloud S8949 in `NdjsonServer` (2026-12-08)
+
+The one new-code issue on `main` is fixed: the failure log writes with an explicit
+`CancellationToken.None`. `npm run quality` passes 8/8. Branch `claude/sonar-s8949-ndjson-log`;
+SonarCloud closes the issue only after the change is on `main` and analyzed.
+
+---
+
 ## Completed: False "blocked" updates in the outdated scan (2026-12-08)
 
 Plan `.ai/plans/fix-false-blocked-updates.md`; record `.ai/completed/fix-false-blocked-updates.md`.
