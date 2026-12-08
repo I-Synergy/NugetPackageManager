@@ -222,22 +222,8 @@ public static class CpmPropsReader
         foreach (var packageId in packageIds.Distinct(StringComparer.Ordinal))
         {
             // CA1859: the concrete list keeps the analyzer happy and avoids interface dispatch.
-            List<CpmVersionResolution> candidates = uniqueTfms.Count == 0
-                ? UnconditionalAndConditionalResolutions(packageId, map)
-                : [.. uniqueTfms
-                    .Select(tfm => ResolutionForTfm(packageId, tfm, map))
-                    .OfType<CpmVersionResolution>()];
-
-            if (candidates.Count == 0 && uniqueTfms.Count > 0)
-            {
-                candidates = UnknownResolutions(packageId, map, uniqueTfms);
-            }
-
-            // One row per version line: a condition matching several TFMs is still one line.
-            var seenConditions = new HashSet<string>(StringComparer.Ordinal);
             List<CpmVersionResolution> resolutions =
-                [.. candidates
-                    .Where(resolution => seenConditions.Add(resolution.Condition))
+                [.. VersionLines(packageId, map, uniqueTfms)
                     .Select(resolution => ApplyEffectiveVersion(resolution, effectiveVersionsByTfm))];
 
             if (resolutions.Count > 0)
@@ -283,6 +269,58 @@ public static class CpmPropsReader
 
         return FindCaseInsensitive(map.Unconditional, packageId) is not null
             || map.Conditional.Any(entry => FindCaseInsensitive(entry.Versions, packageId) is not null);
+    }
+
+    /// <summary>
+    /// The version lines of one package: one per condition (or the shared line), each listing the
+    /// requested frameworks that resolved to it. Without requested frameworks every group is a line
+    /// and no framework is listed.
+    /// </summary>
+    private static List<CpmVersionResolution> VersionLines(
+        string packageId,
+        CpmPackageMap map,
+        List<string> uniqueTfms)
+    {
+        if (uniqueTfms.Count == 0)
+        {
+            return DistinctByCondition(UnconditionalAndConditionalResolutions(packageId, map));
+        }
+
+        // A condition matching several TFMs is still one line, and that line lists all of them.
+        var lines = new List<(CpmVersionResolution Resolution, List<string> Tfms)>();
+        var lineByCondition = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var tfm in uniqueTfms)
+        {
+            var resolution = ResolutionForTfm(packageId, tfm, map);
+            if (resolution is null)
+            {
+                continue;
+            }
+
+            if (!lineByCondition.TryGetValue(resolution.Condition, out var index))
+            {
+                index = lines.Count;
+                lineByCondition[resolution.Condition] = index;
+                lines.Add((resolution, new List<string>()));
+            }
+
+            lines[index].Tfms.Add(tfm);
+        }
+
+        if (lines.Count == 0)
+        {
+            // Nothing matched: only conditions that could not be evaluated are shown, and they
+            // are not attributed to any requested framework.
+            return DistinctByCondition(UnknownResolutions(packageId, map, uniqueTfms));
+        }
+
+        return [.. lines.Select(line => line.Resolution with { Tfms = line.Tfms })];
+    }
+
+    private static List<CpmVersionResolution> DistinctByCondition(List<CpmVersionResolution> resolutions)
+    {
+        var seenConditions = new HashSet<string>(StringComparer.Ordinal);
+        return [.. resolutions.Where(resolution => seenConditions.Add(resolution.Condition))];
     }
 
     private static List<CpmVersionResolution> UnconditionalAndConditionalResolutions(

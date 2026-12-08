@@ -212,6 +212,79 @@ public class CpmPropsReaderTests
 
     [TestMethod]
     [TestCategory("Unit")]
+    public void ResolveVersions_ConditionMatchingSeveralTfms_ListsEveryTfmOnTheLine()
+    {
+        // Arrange
+        const string content = """
+            <Project>
+              <ItemGroup Condition="$(TargetFramework.StartsWith('net1'))">
+                <PackageVersion Include="Pkg" Version="9.9.9" />
+              </ItemGroup>
+            </Project>
+            """;
+        var map = CpmPropsReader.Parse(content);
+
+        // Act
+        var resolved = CpmPropsReader.ResolveVersions(map, ["Pkg"], ["net10.0", "net11.0"]);
+
+        // Assert — one line, and it lists both frameworks it applies to.
+        Assert.AreEqual(1, resolved["Pkg"].Count);
+        Assert.AreEqual(2, resolved["Pkg"][0].Tfms.Count);
+        Assert.AreEqual("net10.0", resolved["Pkg"][0].Tfms[0]);
+        Assert.AreEqual("net11.0", resolved["Pkg"][0].Tfms[1]);
+    }
+
+    [TestMethod]
+    [TestCategory("Unit")]
+    public void ResolveVersions_UnconditionalFallback_ListsOnlyTheFrameworksThatUseIt()
+    {
+        // Arrange — net10.0 falls back to the shared line, net11.0 has its own.
+        const string content = """
+            <Project>
+              <PropertyGroup>
+                <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageVersion Include="Pkg" Version="1.0.0" />
+              </ItemGroup>
+              <ItemGroup Condition="$(TargetFramework.StartsWith('net11.0'))">
+                <PackageVersion Include="Pkg" Version="2.0.0" />
+              </ItemGroup>
+            </Project>
+            """;
+        var map = CpmPropsReader.Parse(content);
+
+        // Act
+        var resolved = CpmPropsReader.ResolveVersions(map, ["Pkg"], ["net10.0", "net11.0"]);
+
+        // Assert
+        Assert.AreEqual(2, resolved["Pkg"].Count);
+        Assert.AreEqual(string.Empty, resolved["Pkg"][0].Tfm);
+        Assert.AreEqual("1.0.0", resolved["Pkg"][0].Version);
+        Assert.AreEqual(1, resolved["Pkg"][0].Tfms.Count);
+        Assert.AreEqual("net10.0", resolved["Pkg"][0].Tfms[0]);
+        Assert.AreEqual("2.0.0", resolved["Pkg"][1].Version);
+        Assert.AreEqual(1, resolved["Pkg"][1].Tfms.Count);
+        Assert.AreEqual("net11.0", resolved["Pkg"][1].Tfms[0]);
+    }
+
+    [TestMethod]
+    [TestCategory("Unit")]
+    public void ResolveVersions_NoTfms_LeavesTheTfmListEmpty()
+    {
+        // Arrange
+        var map = CpmPropsReader.Parse(ConditionalGroups);
+
+        // Act
+        var resolved = CpmPropsReader.ResolveVersions(map, ["Pkg.Shared"], []);
+
+        // Assert — the frameworks are unknown, so no line claims any of them.
+        Assert.AreEqual(2, resolved["Pkg.Shared"].Count);
+        Assert.IsTrue(resolved["Pkg.Shared"].All(resolution => resolution.Tfms.Count == 0));
+    }
+
+    [TestMethod]
+    [TestCategory("Unit")]
     public void ResolveVersions_PackageIdLookup_IsCaseInsensitive()
     {
         // Arrange

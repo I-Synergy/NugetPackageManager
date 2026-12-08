@@ -78,6 +78,17 @@ import { ok, fail, CANCELLED_ERROR } from "@/common/rpc/result";
 import CpmReader, { type CpmFrameworkEntry, type CpmPackageMap } from "./utilities/cpm-reader";
 import CpmWriter, { type CpmVersionChange } from "./utilities/cpm-writer";
 import { findPathOutsideWorkspaceAsync } from "./utilities/workspace-path";
+import {
+  parseAssetsGraph,
+  resolutionFrameworks,
+  selectParentReferences,
+  targetMatchesTfms,
+  type AssetsFile,
+  type AssetsProjectGraph,
+  type ParentReference,
+  type ProjectGraphEntry,
+  type RowConstraintScope,
+} from "./utilities/assets-graph";
 import { compareVersions, isVersionInRange, satisfiesVersionRange } from "./utilities/version";
 import { isValidNuGetVersion, isValidPackageId } from "./utilities/nuget-identifier";
 import nugetApiFactory, { ReadProxyUrl } from "./nuget/api-factory";
@@ -1757,7 +1768,7 @@ async function findBatchUpdateConflictsAsync(
     conflicts.push(conflict);
   };
 
-  for (const [projectPath, selected] of buildSelectedByProject(updates)) {
+  for (const [projectPath, selected] of await buildSelectedByProjectAsync(updates)) {
     if (signal?.aborted) break;
     await checkProjectConflictsAsync({ projectPath, selected, sources, detailsCache, signal, addConflict });
   }
@@ -1768,58 +1779,160 @@ async function findBatchUpdateConflictsAsync(
 
 interface ProjectConflictInput {
   projectPath: string;
-  selected: Map<string, { id: string; version: string }>;
+  selected: SelectedUpdate[];
   sources: Array<{ Url: string; Username?: string; Password?: string }>;
   detailsCache: Map<string, Promise<Record<string, PackageDependency[]> | null>>;
   signal: AbortSignal | undefined;
   addConflict: (conflict: BatchUpdateConflict) => void;
 }
 
+/** A selected update of one project, with the frameworks its CPM condition covers (empty = all). */
+type SelectedUpdate = { id: string; version: string; tfms: string[] };
+
+/** The updates of one project that share a set of frameworks, so they are checked together. */
+type SelectionGroup = {
+  tfms: string[];
+  selected: Map<string, { id: string; version: string }>;
+};
+
 async function checkProjectConflictsAsync(input: ProjectConflictInput): Promise<void> {
-  const { projectPath, selected } = input;
+  const { projectPath } = input;
   const graph = await loadProjectDependencyGraphAsync(projectPath);
   // Without a restored graph there is nothing to compare a single update
   // against; only a multi-package selection can still conflict with itself.
-  if (!graph && selected.size < 2) return;
-
-  const effective = new Map(graph?.packageVersions ?? []);
-  for (const [id, entry] of selected) effective.set(id, entry.version);
+  if (!graph && input.selected.length < 2) return;
 
   const restored = await coreProcess.CallAsync<RestoredDirectDependenciesWire>(
     "getRestoredDirectDependencies",
     { projectPath },
     input.signal
   );
-  const tfms = [...(graph?.tfms ?? [])];
   const cpmMap = await CpmReader.GetFrameworkPackageMapAsync(projectPath);
   const centralIds = cpmMap ? CpmReader.PackageIds(cpmMap) : new Set<string>();
+  const transitivePinning = graph?.transitivePinning ?? isCentralTransitivePinningEnabled(projectPath);
+
+  for (const group of groupSelectionByFrameworks(input.selected, graph)) {
+    await checkSelectionGroupAsync({
+      projectPath,
+      graph,
+      group,
+      restored,
+      centralIds,
+      transitivePinning,
+      sources: input.sources,
+      detailsCache: input.detailsCache,
+      signal: input.signal,
+      addConflict: input.addConflict,
+    });
+  }
+}
+
+/**
+ * Splits a project's selection into one check per framework. Each framework is judged with the
+ * updates that reach it (an update without a condition reaches all of them) against that framework's
+ * own resolved versions. Frameworks whose selection and resolved versions are identical are checked
+ * together. A project with at most one framework, or without a graph, is a single check.
+ */
+function groupSelectionByFrameworks(
+  selected: SelectedUpdate[],
+  graph: ProjectDependencyGraph | null
+): SelectionGroup[] {
+  const frameworks = distinctFrameworks(graph);
+  if (frameworks.length <= 1) return [{ tfms: [], selected: selectionMapOf(selected) }];
+
+  const groups = new Map<string, SelectionGroup>();
+  for (const framework of frameworks) {
+    const targets = (graph?.targets ?? []).filter((target) => target.framework === framework);
+    const reaching = selected.filter((update) => targets.some((target) => targetMatchesTfms(target, update.tfms)));
+    if (reaching.length === 0) continue;
+
+    const candidate: SelectionGroup = { tfms: [framework], selected: selectionMapOf(reaching) };
+    const key = groupKey(candidate, effectiveVersionsFor(graph, candidate));
+    const existing = groups.get(key);
+    if (existing) existing.tfms.push(framework);
+    else groups.set(key, candidate);
+  }
+  return [...groups.values()];
+}
+
+function selectionMapOf(updates: SelectedUpdate[]): Map<string, { id: string; version: string }> {
+  const selection = new Map<string, { id: string; version: string }>();
+  for (const update of updates) {
+    selection.set(update.id.toLowerCase(), { id: update.id, version: update.version });
+  }
+  return selection;
+}
+
+/** Identifies a check by its selection and the resolved versions it judges against. */
+function groupKey(group: SelectionGroup, effective: Map<string, string>): string {
+  const selection = [...group.selected].map(([id, entry]): [string, string] => [id, entry.version]);
+  return JSON.stringify([sortedEntries(selection), sortedEntries(effective)]);
+}
+
+function sortedEntries(entries: Iterable<[string, string]>): Array<[string, string]> {
+  return [...entries].sort(([a], [b]) => a.localeCompare(b));
+}
+
+function distinctFrameworks(graph: ProjectDependencyGraph | null): string[] {
+  return [...new Set((graph?.targets ?? []).map((target) => target.framework))];
+}
+
+/** The versions a group's selection sees: the first resolution per package in its frameworks, overlaid by the selection. */
+function effectiveVersionsFor(graph: ProjectDependencyGraph | null, group: SelectionGroup): Map<string, string> {
+  const effective = new Map<string, string>();
+  for (const target of graph?.targets ?? []) {
+    if (!targetMatchesTfms(target, group.tfms)) continue;
+    for (const [id, version] of target.packages) {
+      if (!effective.has(id)) effective.set(id, version);
+    }
+  }
+  for (const [id, entry] of group.selected) effective.set(id, entry.version);
+  return effective;
+}
+
+type SelectionGroupContext = {
+  projectPath: string;
+  graph: ProjectDependencyGraph | null;
+  group: SelectionGroup;
+  restored: RestoredDirectDependenciesWire;
+  centralIds: Set<string>;
+  transitivePinning: boolean;
+  sources: Array<{ Url: string; Username?: string; Password?: string }>;
+  detailsCache: Map<string, Promise<Record<string, PackageDependency[]> | null>>;
+  signal: AbortSignal | undefined;
+  addConflict: (conflict: BatchUpdateConflict) => void;
+};
+
+async function checkSelectionGroupAsync(context: SelectionGroupContext): Promise<void> {
+  const { graph, group } = context;
+  const tfms = group.tfms.length > 0 ? group.tfms : distinctFrameworks(graph);
   const shared = {
-    projectPath,
-    selected,
-    effective,
-    ...BuildConflictConstraints(tfms, restored, centralIds, projectPath),
-    sources: input.sources,
-    detailsCache: input.detailsCache,
-    signal: input.signal,
-    addConflict: input.addConflict,
+    projectPath: context.projectPath,
+    selected: group.selected,
+    effective: effectiveVersionsFor(graph, group),
+    ...BuildConflictConstraints(tfms, context.restored, context.centralIds, context.transitivePinning),
+    sources: context.sources,
+    detailsCache: context.detailsCache,
+    signal: context.signal,
+    addConflict: context.addConflict,
   };
 
   await checkSelectedPackageRangesAsync({ ...shared, tfms });
-  if (graph) await checkInstalledPackageRangesAsync({ ...shared, graph });
+  if (graph) await checkInstalledPackageRangesAsync({ ...shared, graph, tfms });
 }
 
 function BuildConflictConstraints(
   tfms: string[],
   restored: RestoredDirectDependenciesWire,
   centralIds: Set<string>,
-  projectPath: string
+  transitivePinning: boolean
 ): Omit<ConflictCheckContext, "projectPath" | "selected" | "effective" | "sources" | "detailsCache" | "signal" | "addConflict"> {
   return {
     directPackages: new Map(
       tfms.map((tfm) => [tfm, new Set(restored.DirectByTfm[tfm] ?? [])])
     ),
     centralIds: new Set([...centralIds].map((id) => id.toLowerCase())),
-    centralTransitivePinning: isCentralTransitivePinningEnabled(projectPath),
+    centralTransitivePinning: transitivePinning,
     directKnown: restored.HasDirectSection,
   };
 }
@@ -1846,18 +1959,51 @@ async function ApplyRequirementOrderAsync(conflicts: BatchUpdateConflict[]): Pro
   }
 }
 
-function buildSelectedByProject(
+async function buildSelectedByProjectAsync(
   updates: BatchUpdateRequest["Updates"]
-): Map<string, Map<string, { id: string; version: string }>> {
-  const selectedByProject = new Map<string, Map<string, { id: string; version: string }>>();
+): Promise<Map<string, SelectedUpdate[]>> {
+  const selectedByProject = new Map<string, SelectedUpdate[]>();
+  const parsedProjects = new Map<string, Promise<Project | null>>();
   for (const update of updates) {
     for (const projectPath of update.ProjectPaths) {
-      const selected = selectedByProject.get(projectPath) ?? new Map<string, { id: string; version: string }>();
-      selected.set(update.PackageId.toLowerCase(), { id: update.PackageId, version: update.Version });
+      const selected = selectedByProject.get(projectPath) ?? [];
+      selected.push({
+        id: update.PackageId,
+        version: update.Version,
+        tfms: await updateFrameworksAsync(projectPath, update, parsedProjects),
+      });
       selectedByProject.set(projectPath, selected);
     }
   }
   return selectedByProject;
+}
+
+/**
+ * The frameworks an update covers, read from the parsed project's version line: the unconditional
+ * line for an unconditional update, the matching condition otherwise. Empty when unknown (all).
+ */
+async function updateFrameworksAsync(
+  projectPath: string,
+  update: BatchUpdateRequest["Updates"][number],
+  parsedProjects: Map<string, Promise<Project | null>>
+): Promise<string[]> {
+  const unconditional = update.Scope === "unconditional";
+  if (!unconditional && !update.CpmCondition) return [];
+  const condition = unconditional ? "" : update.CpmCondition;
+  let pending = parsedProjects.get(projectPath);
+  if (!pending) {
+    pending = parseProjectAsync(projectPath).catch((err: unknown) => {
+      Logger.debug(`checkBatchUpdate: could not parse ${projectPath} for update frameworks`, err);
+      return null;
+    });
+    parsedProjects.set(projectPath, pending);
+  }
+  const project = await pending;
+  const packageId = update.PackageId.toLowerCase();
+  const resolution = project?.Packages
+    .find((pkg) => pkg.Id.toLowerCase() === packageId)
+    ?.CpmResolutions?.find((entry) => (entry.Condition ?? "") === condition);
+  return resolution ? resolutionFrameworks(resolution) : [];
 }
 
 type ConflictCheckContext = {
@@ -1960,25 +2106,24 @@ async function checkSelectedPackageRangesAsync(
 }
 
 async function checkInstalledPackageRangesAsync(
-  context: ConflictCheckContext & { graph: ProjectDependencyGraph }
+  context: ConflictCheckContext & { graph: ProjectDependencyGraph; tfms: string[] }
 ): Promise<void> {
-  // (2) Ranges installed packages declare on the selected packages.
-  const group: InstalledPackageGroup = {
-    tfms: new Set(context.graph.tfms),
-    projectPaths: new Set([context.projectPath]),
-    direct: await buildDirectPackagesAsync(context.projectPath),
-  };
-  const constraintsByPackage = await collectGroupConstraintsAsync(
-    [...context.selected.keys()],
-    group,
-    context.sources,
-    context.detailsCache,
-    context.signal
+  // (2) Ranges the installed packages of this project declare on the selected packages,
+  // judged in the selection's frameworks only.
+  const displayIds = new Map(
+    [...(await buildDirectPackagesAsync(context.projectPath))].map(([id, entry]) => [id, entry.id])
   );
+  const contributions = new Map([[context.projectPath, { tfms: context.tfms }]]);
 
-  for (const [candidateId, constraints] of constraintsByPackage) {
-    const entry = context.selected.get(candidateId);
-    if (!entry) continue;
+  for (const [candidateId, entry] of context.selected) {
+    const constraints = await collectConstraintsAsync({
+      scope: { packageId: candidateId, contributions },
+      graphs: [{ projectPath: context.projectPath, graph: context.graph }],
+      sources: context.sources,
+      detailsCache: context.detailsCache,
+      displayIds,
+      signal: context.signal,
+    });
     const resolved = context.effective.get(candidateId) ?? entry.version;
 
     for (const constraint of constraints) {
@@ -2323,35 +2468,49 @@ async function parseOutdatedProjectsAsync(
 
 type InstalledState = {
   installedMap: Map<string, InstalledPackageEntry>;
-  groups: Map<string, InstalledPackageGroup>;
   multiMajor: boolean;
+  /** Every scanned project, so a constraint check can read each project's graph once. */
+  projectPaths: string[];
+  /** Package id (lowercase) to the id as the project files spell it. */
+  displayIds: Map<string, string>;
 };
 
 function buildInstalledState(projects: Project[]): InstalledState {
   const installedMap = new Map<string, InstalledPackageEntry>();
-  const groups = new Map<string, InstalledPackageGroup>();
+  const displayIds = new Map<string, string>();
   const majors = new Set<number>();
   for (const project of projects) {
-    for (const tfm of project.TargetFrameworks ?? []) {
-      const major = getTfmMajorVersion(tfm);
-      if (major !== null) majors.add(major);
-    }
+    addProjectMajors(project, majors);
     for (const pkg of project.Packages) {
-      for (const resolution of pkg.CpmResolutions ?? []) {
-        const major = getTfmMajorVersion(resolution.Tfm);
-        if (major !== null) majors.add(major);
-      }
-      addInstalledPackage(project, pkg, installedMap, groups);
+      const lowerId = pkg.Id.toLowerCase();
+      if (!displayIds.has(lowerId)) displayIds.set(lowerId, pkg.Id);
+      addInstalledPackage(project, pkg, installedMap);
     }
   }
-  return { installedMap, groups, multiMajor: majors.size > 1 };
+  return {
+    installedMap,
+    multiMajor: majors.size > 1,
+    projectPaths: projects.map((project) => project.Path),
+    displayIds,
+  };
+}
+
+/** The .NET majors a project targets, from its frameworks and its per-line CPM frameworks. */
+function addProjectMajors(project: Project, majors: Set<number>): void {
+  const frameworks = [
+    ...(project.TargetFrameworks ?? []),
+    ...project.Packages.flatMap((pkg) => (pkg.CpmResolutions ?? []).map((resolution) => resolution.Tfm)),
+  ];
+  for (const framework of frameworks) {
+    const major = getTfmMajorVersion(framework);
+    if (major !== null) majors.add(major);
+  }
 }
 
 function addInstalledPackage(
   project: Project,
   pkg: ProjectPackage,
-  installedMap: Map<string, InstalledPackageEntry>,
-  groups: Map<string, InstalledPackageGroup>
+  installedMap: Map<string, InstalledPackageEntry>
 ): void {
   if (pkg.IsPinned) return;
 
@@ -2370,7 +2529,6 @@ function addInstalledPackage(
   for (const resolution of resolutions) {
     if (!resolution.Version) continue;
     mergeInstalledEntry(project, pkg, resolution, installedMap);
-    addInstalledGroupEntry(project, pkg, resolution, groups);
   }
 }
 
@@ -2400,29 +2558,44 @@ function collectRowFrameworks(project: Project, tfm: string): Set<string> {
   return result;
 }
 
+/** Folds one more project into a row that another project already contributed to. */
+function addProjectToInstalledEntry(
+  existing: InstalledPackageEntry,
+  project: Project,
+  resolution: CpmResolution,
+  projectInfo: { Name: string; Path: string; Version: string }
+): void {
+  existing.projects.push(projectInfo);
+  existing.contributions.set(project.Path, {
+    version: resolution.Version,
+    tfms: resolutionFrameworks(resolution),
+  });
+  existing.matched = existing.matched && resolution.Matched;
+  if (compareVersions(resolution.Version, existing.version) < 0) {
+    existing.version = resolution.Version;
+  }
+  const incomingLane = computeLaneMajor(project, resolution.Tfm);
+  if (incomingLane !== null && (existing.laneMajor === null || incomingLane < existing.laneMajor)) {
+    existing.laneMajor = incomingLane;
+  }
+  for (const framework of collectRowFrameworks(project, resolution.Tfm)) {
+    existing.frameworks.add(framework);
+  }
+}
+
 function mergeInstalledEntry(
   project: Project,
   pkg: ProjectPackage,
-  resolution: { Tfm: string; Version: string; Condition: string; ConditionLabel: string; Matched: boolean },
+  resolution: CpmResolution,
   installedMap: Map<string, InstalledPackageEntry>
 ): void {
   const key = `${pkg.Id}\0${resolution.Condition}`;
   const existing = installedMap.get(key);
   const projectInfo = { Name: project.Name, Path: project.Path, Version: resolution.Version };
+  const contribution = { version: resolution.Version, tfms: resolutionFrameworks(resolution) };
 
   if (existing) {
-    existing.projects.push(projectInfo);
-    existing.matched = existing.matched && resolution.Matched;
-    if (compareVersions(resolution.Version, existing.version) < 0) {
-      existing.version = resolution.Version;
-    }
-    const incomingLane = computeLaneMajor(project, resolution.Tfm);
-    if (incomingLane !== null && (existing.laneMajor === null || incomingLane < existing.laneMajor)) {
-      existing.laneMajor = incomingLane;
-    }
-    for (const framework of collectRowFrameworks(project, resolution.Tfm)) {
-      existing.frameworks.add(framework);
-    }
+    addProjectToInstalledEntry(existing, project, resolution, projectInfo);
     return;
   }
 
@@ -2435,31 +2608,8 @@ function mergeInstalledEntry(
     conditionLabel: resolution.ConditionLabel,
     matched: resolution.Matched,
     projects: [projectInfo],
+    contributions: new Map([[project.Path, contribution]]),
   });
-}
-
-function addInstalledGroupEntry(
-  project: Project,
-  pkg: ProjectPackage,
-  resolution: { Tfm: string; Version: string; Condition: string },
-  groups: Map<string, InstalledPackageGroup>
-): void {
-  let group = groups.get(resolution.Condition);
-  if (!group) {
-    group = { tfms: new Set(), projectPaths: new Set(), direct: new Map() };
-    groups.set(resolution.Condition, group);
-  }
-
-  const idKey = pkg.Id.toLowerCase();
-  let direct = group.direct.get(idKey);
-  if (!direct) {
-    direct = { id: pkg.Id, versions: new Set() };
-    group.direct.set(idKey, direct);
-  }
-  direct.versions.add(resolution.Version);
-  group.projectPaths.add(project.Path);
-  if (resolution.Tfm) group.tfms.add(resolution.Tfm);
-  for (const tfm of project.TargetFrameworks ?? []) group.tfms.add(tfm);
 }
 
 type OutdatedCandidateParams = {
@@ -2641,7 +2791,8 @@ function selectAvailableVersions(
 
 type OutdatedConstraintParams = {
   candidates: OutdatedCandidate[];
-  groups: Map<string, InstalledPackageGroup>;
+  projectPaths: string[];
+  displayIds: ReadonlyMap<string, string>;
   sources: Array<{ Url: string }>;
   signal: AbortSignal | undefined;
   report: (stage: string, percent: number, completed?: number, total?: number) => void;
@@ -2652,35 +2803,35 @@ async function applyOutdatedConstraintsAsync(
 ): Promise<{ outdated: OutdatedPackage[]; blocked: NonNullable<GetOutdatedPackagesResponse["BlockedPackages"]> }> {
   const outdated: OutdatedPackage[] = [];
   const blocked: NonNullable<GetOutdatedPackagesResponse["BlockedPackages"]> = [];
-  const dependencyDetailsCache = new Map<string, Promise<Record<string, PackageDependency[]> | null>>();
-  const candidatesByCondition = groupCandidatesByCondition(params.candidates);
+  const detailsCache = new Map<string, Promise<Record<string, PackageDependency[]> | null>>();
 
   const constraintStarted = Date.now();
-  const totalConditions = candidatesByCondition.size;
-  let completedConditions = 0;
-  params.report(`Checking dependency constraints (0/${totalConditions})…`, 90, 0, totalConditions);
+  const graphs = await loadScanGraphsAsync(params.projectPaths);
+  const total = params.candidates.length;
+  let completed = 0;
+  params.report(`Checking dependency constraints (0/${total})…`, 90, 0, total);
 
-  for (const [condition, conditionCandidates] of candidatesByCondition) {
+  for (const candidate of params.candidates) {
     if (params.signal?.aborted) break;
-    const constraintsByPackage = await collectGroupConstraintsAsync(
-      conditionCandidates.map((candidate) => candidate.packageId),
-      params.groups.get(condition),
-      params.sources,
-      dependencyDetailsCache,
-      params.signal
-    );
-    completedConditions += 1;
+    const constraints = await collectConstraintsAsync({
+      scope: {
+        packageId: candidate.packageId.toLowerCase(),
+        contributions: candidate.installed.contributions,
+      },
+      graphs,
+      sources: params.sources,
+      detailsCache,
+      displayIds: params.displayIds,
+      signal: params.signal,
+    });
+    completed += 1;
     params.report(
-      `Checking dependency constraints (${completedConditions}/${totalConditions})…`,
-      90 + (8 * completedConditions) / Math.max(1, totalConditions),
-      completedConditions,
-      totalConditions
+      `Checking dependency constraints (${completed}/${total})…`,
+      90 + (8 * completed) / Math.max(1, total),
+      completed,
+      total
     );
-
-    for (const candidate of conditionCandidates) {
-      const constraints = constraintsByPackage.get(candidate.packageId.toLowerCase()) ?? [];
-      applyCandidateConstraints(candidate, constraints, outdated, blocked);
-    }
+    applyCandidateConstraints(candidate, constraints, outdated, blocked);
   }
 
   outdated.sort((a, b) => a.Id.localeCompare(b.Id));
@@ -2692,14 +2843,15 @@ async function applyOutdatedConstraintsAsync(
   return { outdated, blocked };
 }
 
-function groupCandidatesByCondition(candidates: OutdatedCandidate[]): Map<string, OutdatedCandidate[]> {
-  const byCondition = new Map<string, OutdatedCandidate[]>();
-  for (const candidate of candidates) {
-    const list = byCondition.get(candidate.installed.condition) ?? [];
-    list.push(candidate);
-    byCondition.set(candidate.installed.condition, list);
-  }
-  return byCondition;
+/** Each scanned project's graph, read once for the whole scan. A project without assets is skipped. */
+async function loadScanGraphsAsync(projectPaths: string[]): Promise<ProjectGraphEntry[]> {
+  const loaded = await Promise.all(
+    projectPaths.map(async (projectPath) => ({
+      projectPath,
+      graph: await loadProjectDependencyGraphAsync(projectPath),
+    }))
+  );
+  return loaded.flatMap(({ projectPath, graph }) => (graph ? [{ projectPath, graph }] : []));
 }
 
 function applyCandidateConstraints(
@@ -2726,7 +2878,9 @@ function buildBlockedEntry(
   constraints: PackageConstraint[],
   latestAvailable: string
 ): NonNullable<GetOutdatedPackagesResponse["BlockedPackages"]>[number] {
-  const reason = formatConstraintReason(constraints);
+  // Only the ranges that reject the offered version hold the row back; a satisfied range is not a reason.
+  const violated = constraints.filter((constraint) => !satisfiesVersionRange(latestAvailable, constraint.Range));
+  const reason = formatConstraintReason(violated);
   Logger.info(
     `getOutdatedPackages: Holding ${candidate.packageId} at ${candidate.installed.version} — ${reason}`
   );
@@ -2735,7 +2889,7 @@ function buildBlockedEntry(
     InstalledVersion: candidate.installed.version,
     BlockedVersion: latestAvailable,
     Reason: reason,
-    BlockedBy: constraints.map((constraint) => ({
+    BlockedBy: violated.map((constraint) => ({
       PackageId: constraint.PackageId,
       InstalledVersion: constraint.InstalledVersion,
       Range: constraint.Range,
@@ -2838,7 +2992,8 @@ async function runOutdatedScanAsync(
 
   const { outdated, blocked } = await applyOutdatedConstraintsAsync({
     candidates,
-    groups: state.groups,
+    projectPaths: state.projectPaths,
+    displayIds: state.displayIds,
     sources: prepared.sources,
     signal,
     report,
@@ -5392,12 +5547,8 @@ type InstalledPackageEntry = {
   conditionLabel: string;
   matched: boolean;
   projects: Array<{ Name: string; Path: string; Version: string }>;
-};
-
-type InstalledPackageGroup = {
-  tfms: Set<string>;
-  projectPaths: Set<string>;
-  direct: Map<string, { id: string; versions: Set<string> }>;
+  /** Per project path: the row's version there and the frameworks it covers (empty = all). */
+  contributions: Map<string, { version: string; tfms: string[] }>;
 };
 
 type OutdatedCandidate = {
@@ -5423,22 +5574,19 @@ type PackageConstraint = {
   Range: string;
 };
 
-type ProjectDependencyGraph = {
+/**
+ * A project's restored dependency graph. `packageVersions` is the flat per-id view the Cleanup
+ * check reads; the constraint check reads `targets`, one per restored framework, and never merges them.
+ */
+type ProjectDependencyGraph = AssetsProjectGraph & {
   /** Installed version per package id (lowercased), from project.assets.json. */
   packageVersions: Map<string, string>;
-  /** Parent -> child edges, both lowercased. */
-  parentsByChild: Map<string, Set<string>>;
-  /** Target frameworks restored into this assets file, e.g. `net11.0`. */
-  tfms: Set<string>;
 };
 
 async function loadProjectDependencyGraphAsync(projectPath: string): Promise<ProjectDependencyGraph | null> {
   const assetsPath = path.join(path.dirname(projectPath), "obj", "project.assets.json");
   try {
-    const assets = JSON.parse(await fs.readFile(assetsPath, "utf8")) as {
-      libraries?: Record<string, { type?: string }>;
-      targets?: Record<string, Record<string, { dependencies?: Record<string, string> }>>;
-    };
+    const assets = JSON.parse(await fs.readFile(assetsPath, "utf8")) as AssetsFile;
 
     const packageVersions = new Map<string, string>();
     for (const [libraryKey, library] of Object.entries(assets.libraries ?? {})) {
@@ -5448,24 +5596,12 @@ async function loadProjectDependencyGraphAsync(projectPath: string): Promise<Pro
       packageVersions.set(libraryKey.slice(0, slash).toLowerCase(), libraryKey.slice(slash + 1));
     }
 
-    const parentsByChild = new Map<string, Set<string>>();
-    const tfms = new Set<string>();
-    for (const [targetKey, target] of Object.entries(assets.targets ?? {})) {
-      tfms.add(targetKey);
-      for (const [parentKey, metadata] of Object.entries(target)) {
-        const slash = parentKey.lastIndexOf("/");
-        if (slash <= 0) continue;
-        const parentId = parentKey.slice(0, slash).toLowerCase();
-        for (const childId of Object.keys(metadata.dependencies ?? {})) {
-          const child = childId.toLowerCase();
-          const parents = parentsByChild.get(child) ?? new Set<string>();
-          parents.add(parentId);
-          parentsByChild.set(child, parents);
-        }
-      }
-    }
-
-    return { packageVersions, parentsByChild, tfms };
+    const graph = parseAssetsGraph(assets);
+    return {
+      packageVersions,
+      targets: graph.targets,
+      transitivePinning: graph.transitivePinning || isCentralTransitivePinningEnabled(projectPath),
+    };
   } catch (err) {
     Logger.debug(`getOutdatedPackages: no dependency graph for ${projectPath}`, err);
     return null;
@@ -5561,161 +5697,72 @@ function findLatestSatisfyingVersion(
   return null;
 }
 
-async function collectGroupConstraintsAsync(
-  packageIds: string[],
-  group: InstalledPackageGroup | undefined,
-  sources: Array<{ Url: string }>,
-  detailsCache: Map<string, Promise<Record<string, PackageDependency[]> | null>>,
-  signal?: AbortSignal
-): Promise<Map<string, PackageConstraint[]>> {
-  const result = new Map<string, PackageConstraint[]>();
-  if (!group || packageIds.length === 0) return new Map<string, PackageConstraint[]>();
-
-  const graphs = (await Promise.all(
-    [...group.projectPaths].map((projectPath) => loadProjectDependencyGraphAsync(projectPath))
-  )).filter((graph): graph is ProjectDependencyGraph => graph !== null);
-
-  if (graphs.length === 0) {
-    Logger.debug("getOutdatedPackages: no project.assets.json found — skipping dependency constraint check");
-    return new Map<string, PackageConstraint[]>();
-  }
-
-  const graph = mergeDependencyGraphs(graphs, group.tfms);
-  const candidateIds = new Set(packageIds.map((packageId) => packageId.toLowerCase()));
-  const sourceIds = collectParentIds(candidateIds, graph.parentsByChild, graph.packageVersions);
-
-  await processConstraintSourcesAsync({
-    sourceIds,
-    packageVersions: graph.packageVersions,
-    sources,
-    detailsCache,
-    signal,
-    tfms: [...graph.tfms],
-    candidateIds,
-    group,
-    result,
-  });
-
-  return result;
-}
-
-type MergedDependencyGraph = {
-  packageVersions: Map<string, string>;
-  parentsByChild: Map<string, Set<string>>;
-  tfms: Set<string>;
-};
-
-function mergeDependencyGraphs(graphs: ProjectDependencyGraph[], groupTfms: Iterable<string>): MergedDependencyGraph {
-  const packageVersions = new Map<string, string>();
-  const parentsByChild = new Map<string, Set<string>>();
-  const tfms = new Set<string>(groupTfms);
-
-  for (const graph of graphs) {
-    for (const [id, version] of graph.packageVersions) {
-      if (!packageVersions.has(id)) packageVersions.set(id, version);
-    }
-    for (const [child, parents] of graph.parentsByChild) {
-      const merged = parentsByChild.get(child) ?? new Set<string>();
-      for (const parent of parents) merged.add(parent);
-      parentsByChild.set(child, merged);
-    }
-    // The assets targets are the authoritative TFM list after a restore; this
-    // also covers projects where the package parser could not read a TFM.
-    for (const tfm of graph.tfms) tfms.add(tfm);
-  }
-
-  return { packageVersions, parentsByChild, tfms };
-}
-
-function collectParentIds(
-  candidateIds: Set<string>,
-  parentsByChild: Map<string, Set<string>>,
-  packageVersions: Map<string, string>
-): string[] {
-  // Only packages that declare a dependency edge to a candidate can constrain
-  // it. The assets graph already tells us exactly who those parents are.
-  const sourceIds = new Set<string>();
-  for (const candidateId of candidateIds) {
-    for (const parent of parentsByChild.get(candidateId) ?? []) {
-      if (packageVersions.has(parent)) sourceIds.add(parent);
-    }
-  }
-  return [...sourceIds];
-}
-
-type ConstraintSourceContext = {
-  sourceIds: string[];
-  packageVersions: Map<string, string>;
+/**
+ * The ranges that installed packages declare on one row, read per target.
+ *
+ * `selectParentReferences` decides which parents reach the row in a framework it covers. Each
+ * parent's metadata is read at the version its target resolved, with that target's dependency group.
+ * Without restore output there is no graph, and the check is skipped (the restore/rollback path still
+ * protects the workspace).
+ */
+type ConstraintScan = {
+  scope: RowConstraintScope;
+  graphs: ProjectGraphEntry[];
   sources: Array<{ Url: string }>;
   detailsCache: Map<string, Promise<Record<string, PackageDependency[]> | null>>;
+  /** Package id (lowercase) to the id as the project files spell it. */
+  displayIds: ReadonlyMap<string, string>;
   signal: AbortSignal | undefined;
-  tfms: string[];
-  candidateIds: Set<string>;
-  group: InstalledPackageGroup;
-  result: Map<string, PackageConstraint[]>;
 };
 
-async function processConstraintSourcesAsync(context: ConstraintSourceContext): Promise<void> {
+async function collectConstraintsAsync(scan: ConstraintScan): Promise<PackageConstraint[]> {
+  const references = selectParentReferences(scan.scope, scan.graphs);
+  const constraints: PackageConstraint[] = [];
   const batchSize = 5;
-  for (let i = 0; i < context.sourceIds.length; i += batchSize) {
-    if (context.signal?.aborted) break;
-    await Promise.all(
-      context.sourceIds
-        .slice(i, i + batchSize)
-        .map((sourceId) => addConstraintsFromSourceAsync(sourceId, context))
+  for (let i = 0; i < references.length; i += batchSize) {
+    if (scan.signal?.aborted) break;
+    const found = await Promise.all(
+      references.slice(i, i + batchSize).map((reference) => constraintFromReferenceAsync(reference, scan))
     );
+    for (const constraint of found) {
+      if (constraint) addUniqueConstraint(constraints, constraint);
+    }
   }
+  return constraints;
 }
 
-async function addConstraintsFromSourceAsync(
-  sourceId: string,
-  context: ConstraintSourceContext
-): Promise<void> {
-  const installedVersion = context.packageVersions.get(sourceId);
-  if (!installedVersion) return;
-
+async function constraintFromReferenceAsync(
+  reference: ParentReference,
+  scan: ConstraintScan
+): Promise<PackageConstraint | null> {
   const frameworks = await fetchDependencyFrameworksAsync(
-    sourceId,
-    installedVersion,
-    context.sources,
-    context.detailsCache,
-    context.signal
+    reference.parentId,
+    reference.parentVersion,
+    scan.sources,
+    scan.detailsCache,
+    scan.signal
   );
-  if (!frameworks) return;
+  if (!frameworks) return null;
 
-  const dependencies = selectDependencyGroup(frameworks, context.tfms);
-  if (!dependencies) return;
-
-  for (const dependency of dependencies) {
-    const candidateId = dependency.package.toLowerCase();
-    if (!context.candidateIds.has(candidateId)) continue;
-    addConstraint(context.result, candidateId, sourceId, installedVersion, dependency, context.group);
-  }
+  const dependency = selectDependencyGroup(frameworks, reference.frameworks)?.find(
+    (entry) => entry.package.toLowerCase() === scan.scope.packageId
+  );
+  if (!dependency) return null;
+  return {
+    PackageId: scan.displayIds.get(reference.parentId) ?? reference.displayId,
+    InstalledVersion: reference.parentVersion,
+    Range: dependency.versionRange,
+  };
 }
 
-function addConstraint(
-  result: Map<string, PackageConstraint[]>,
-  candidateId: string,
-  sourceId: string,
-  installedVersion: string,
-  dependency: PackageDependency,
-  group: InstalledPackageGroup
-): void {
-  const constraints = result.get(candidateId) ?? [];
+function addUniqueConstraint(constraints: PackageConstraint[], constraint: PackageConstraint): void {
   const duplicate = constraints.some(
-    (constraint) =>
-      constraint.PackageId.toLowerCase() === sourceId && constraint.Range === dependency.versionRange
+    (existing) =>
+      existing.PackageId === constraint.PackageId &&
+      existing.InstalledVersion === constraint.InstalledVersion &&
+      existing.Range === constraint.Range
   );
-  if (!duplicate) {
-    constraints.push({
-      // Prefer the casing from the project file over the lowercased assets key
-      // so the warning names the package the user sees.
-      PackageId: group.direct.get(sourceId)?.id ?? sourceId,
-      InstalledVersion: installedVersion,
-      Range: dependency.versionRange,
-    });
-  }
-  result.set(candidateId, constraints);
+  if (!duplicate) constraints.push(constraint);
 }
 
 function formatConstraintReason(constraints: PackageConstraint[]): string {

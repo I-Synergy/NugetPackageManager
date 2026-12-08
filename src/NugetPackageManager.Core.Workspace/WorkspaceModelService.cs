@@ -367,6 +367,7 @@ public sealed class WorkspaceModelService(
                         Condition = item.Condition,
                         ConditionLabel = item.ConditionLabel,
                         Matched = item.Matched,
+                        Tfms = item.Tfms,
                     })],
                 CpmFramework = conditional?.ConditionLabel,
                 Version = distinctVersions.Count == 1 ? distinctVersions[0] : package.Version,

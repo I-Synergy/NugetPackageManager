@@ -484,6 +484,31 @@ public class WorkspaceModelServiceTests
 
     [TestMethod]
     [TestCategory("Unit")]
+    public void ApplyResolutions_CarriesTheRequestedTfmsOntoEachModelLine()
+    {
+        // Arrange — one shared line that every requested framework falls back to.
+        var unconditional = new Dictionary<string, string>(StringComparer.Ordinal) { ["Pkg.Shared"] = "9.0.0" };
+        var map = new CpmPackageMap(unconditional, [], false);
+        var project = new Models.ProjectModel
+        {
+            Name = "Shared.csproj",
+            Path = "Shared.csproj",
+            CpmEnabled = true,
+            Packages = [new Models.ProjectPackageModel { Id = "Pkg.Shared", Version = string.Empty, IsPinned = false, VersionSource = "central" }],
+        };
+
+        // Act
+        var result = WorkspaceModelService.ApplyResolutions(project, map, ["net10.0", "net11.0"]);
+
+        // Assert — the model line lists both frameworks, so the host can tell where it applies.
+        var line = result.Packages[0].CpmResolutions!.Single();
+        Assert.AreEqual(2, line.Tfms.Count);
+        Assert.AreEqual("net10.0", line.Tfms[0]);
+        Assert.AreEqual("net11.0", line.Tfms[1]);
+    }
+
+    [TestMethod]
+    [TestCategory("Unit")]
     public async Task GetProjectsAsync_EvaluatorReturnsNull_KeepsRawPropertyVersion()
     {
         // Arrange — a version the XML-level resolver cannot follow (a function definition), so the

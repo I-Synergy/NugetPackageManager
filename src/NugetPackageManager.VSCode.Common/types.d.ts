@@ -70,6 +70,7 @@ type CpmResolution = {
   Condition: string;        // "" for unconditional
   ConditionLabel: string;
   Matched: boolean;         // false when no condition matched the project's TFMs
+  Tfms?: string[];          // every requested TFM this line applies to; absent or empty = unknown, use Tfm
 };
 
 type ProjectPackage = {

@@ -3666,6 +3666,720 @@ suite('HostAPI Tests', () => {
                 Range: '[11.0.0-rc.2.26504.105]',
             }]);
         });
+
+        // Fixtures for the per-target graph: one entry per restored target, the shape restore writes.
+        type AssetsEntry = {
+            id: string;
+            version: string;
+            type?: 'package' | 'project';
+            dependencies?: Record<string, string>;
+        };
+
+        type AssetsFixture = {
+            /** Target key (`net10.0`, `net10.0-windows10.0.26100.0/win-x64`, ...) to its entries. */
+            targets: Record<string, AssetsEntry[]>;
+            /** RID-less framework key to the ids the project references directly. Omitted: no direct section. */
+            direct?: Record<string, string[]>;
+            /** RID-less framework key to `centralPackageVersions`. */
+            central?: Record<string, Record<string, string>>;
+            /** `restore.centralPackageTransitivePinningEnabled`. */
+            transitivePinning?: boolean;
+        };
+
+        function writeAssetsFixture(dir: string, fixture: AssetsFixture): void {
+            const libraries: Record<string, { type: string }> = {};
+            const targets: Record<string, Record<string, Record<string, unknown>>> = {};
+            for (const [targetKey, entries] of Object.entries(fixture.targets)) {
+                const target: Record<string, Record<string, unknown>> = {};
+                for (const entry of entries) {
+                    const key = `${entry.id}/${entry.version}`;
+                    const type = entry.type ?? 'package';
+                    libraries[key] = { type };
+                    target[key] = entry.dependencies ? { type, dependencies: entry.dependencies } : { type };
+                }
+                targets[targetKey] = target;
+            }
+
+            const json: Record<string, unknown> = { version: 3, libraries, targets };
+            if (fixture.direct || fixture.central || fixture.transitivePinning !== undefined) {
+                json.project = projectSection(fixture);
+            }
+            fs.mkdirSync(path.join(dir, 'obj'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'obj', 'project.assets.json'), JSON.stringify(json));
+        }
+
+        function projectSection(fixture: AssetsFixture): Record<string, unknown> {
+            const keys = new Set([...Object.keys(fixture.direct ?? {}), ...Object.keys(fixture.central ?? {})]);
+            const frameworks: Record<string, Record<string, unknown>> = {};
+            for (const key of keys) {
+                frameworks[key] = { targetAlias: key };
+                if (fixture.direct?.[key]) {
+                    // The host reads only the ids of the direct section; the range is what restore prints.
+                    frameworks[key].dependencies = Object.fromEntries(
+                        fixture.direct[key].map((id) => [id, { target: 'Package', version: '[0.0.0, )' }])
+                    );
+                }
+                if (fixture.central?.[key]) frameworks[key].centralPackageVersions = fixture.central[key];
+            }
+            return {
+                frameworks,
+                restore: { centralPackageTransitivePinningEnabled: fixture.transitivePinning === true },
+            };
+        }
+
+        /** The shared `PackageVersion` line, which applies to every framework. */
+        function sharedRow(version: string): Record<string, unknown> {
+            return { Tfm: '', Version: version, Condition: '', ConditionLabel: '', Matched: true };
+        }
+
+        /** A conditional version line; `tfms` lists every requested framework the condition matches. */
+        function conditionRow(tfm: string, version: string, tfms: string[]): Record<string, unknown> {
+            return {
+                Tfm: tfm,
+                Tfms: tfms,
+                Version: version,
+                Condition: `$(TargetFramework.StartsWith('${tfm}'))`,
+                ConditionLabel: tfm,
+                Matched: true,
+            };
+        }
+
+        function scanProjectFixture(
+            name: string,
+            projectPath: string,
+            packages: Array<[string, Array<Record<string, unknown>>]>,
+            targetFrameworks: string[]
+        ): Project {
+            return {
+                Name: name,
+                Path: projectPath,
+                CpmEnabled: true,
+                TargetFrameworks: targetFrameworks,
+                Packages: packages.map(([id, rows]) => ({
+                    Id: id,
+                    Version: String(rows[0]?.Version),
+                    IsPinned: false,
+                    VersionSource: 'central',
+                    CpmResolutions: rows,
+                })),
+            } as unknown as Project;
+        }
+
+        /** Writes a sibling project next to the App project and returns its path. */
+        function addSiblingProject(name: string): string {
+            const dir = path.join(workspaceDir, name);
+            fs.mkdirSync(dir, { recursive: true });
+            const file = path.join(dir, `${name}.csproj`);
+            fs.writeFileSync(file, '<Project Sdk="Microsoft.NET.Sdk"></Project>');
+            return file;
+        }
+
+        /** Makes the given projects the workspace: discovery finds them and the core "parses" them. */
+        function resolveProjects(projects: Project[]): void {
+            stubProjectParsing((projectPath) => projects.find((project) => project.Path === projectPath) ?? null);
+            sandbox.stub(vscode.workspace, 'findFiles').resolves(
+                projects.map((project) => ({ fsPath: project.Path }) as vscode.Uri)
+            );
+        }
+
+        type CatalogDependency = { package: string; versionRange: string };
+        /** Package id -> version -> framework -> the dependencies that version declares. */
+        type Catalog = Record<string, Record<string, Record<string, CatalogDependency[]>>>;
+
+        function stubNuGetCatalog(catalog: Catalog): void {
+            const find = (packageId: string): [string, Catalog[string]] | undefined =>
+                Object.entries(catalog).find(([id]) => id.toLowerCase() === packageId.toLowerCase());
+            const leaves = (id: string, versions: Catalog[string]): Array<{ Version: string; Id: string }> =>
+                Object.keys(versions).map((version) => ({ Version: version, Id: `leaf-${id}-${version}` }));
+            const api = {
+                GetPackagesAsync: async (packageId: string) => {
+                    const hit = find(packageId);
+                    if (!hit) return { data: [] };
+                    const [id, versions] = hit;
+                    const list = Object.keys(versions);
+                    return {
+                        data: [{ Name: id, Version: list[list.length - 1], Versions: leaves(id, versions) }],
+                    };
+                },
+                GetPackageAsync: async (packageId: string) => {
+                    const hit = find(packageId);
+                    return {
+                        data: { Name: hit?.[0] ?? packageId, Versions: hit ? leaves(hit[0], hit[1]) : [] },
+                    };
+                },
+                GetPackageDetailsAsync: async (packageId: string, version: string) => ({
+                    data: { dependencies: { frameworks: find(packageId)?.[1][version] ?? {} } },
+                }),
+            };
+            sandbox.stub(nugetApiFactory, 'GetSourceApiAsync').resolves(
+                api as unknown as Awaited<ReturnType<typeof nugetApiFactory.GetSourceApiAsync>>
+            );
+        }
+
+        async function scanOutdatedAsync() {
+            return createHostAPI().getOutdatedPackagesAsync({ ForceReload: false, Prerelease: true });
+        }
+
+        /** The EF Core shape from the report: Relational is 10.x for net10; Identity 11.0.1 needs net11 Relational. */
+        function efCoreFixture(net11RelationalVersion: string): AssetsFixture {
+            const relational = 'Microsoft.EntityFrameworkCore.Relational';
+            const identity = 'Microsoft.AspNetCore.Identity.EntityFrameworkCore';
+            return {
+                targets: {
+                    'net10.0': [{ id: relational, version: '10.0.15' }],
+                    'net11.0': [
+                        { id: relational, version: net11RelationalVersion },
+                        { id: identity, version: '11.0.1', dependencies: { [relational]: '[11.0.1, )' } },
+                    ],
+                },
+                direct: { 'net10.0': [relational], 'net11.0': [relational, identity] },
+            };
+        }
+
+        test('a net10 row is not blocked by a net11-only parent (EF Core Relational)', async () => {
+            const relational = 'Microsoft.EntityFrameworkCore.Relational';
+            const identity = 'Microsoft.AspNetCore.Identity.EntityFrameworkCore';
+            resolveProjects([scanProjectFixture('App', projectPath, [
+                [relational, [conditionRow('net10.0', '10.0.15', ['net10.0'])]],
+                [identity, [conditionRow('net11.0', '11.0.1', ['net11.0'])]],
+            ], ['net10.0', 'net11.0'])]);
+            writeAssetsFixture(workspaceDir, efCoreFixture('11.0.1'));
+            stubNuGetCatalog({
+                [relational]: { '10.0.15': {}, '10.0.16': {}, '11.0.0': {}, '11.0.1': {} },
+                [identity]: { '11.0.1': { 'net11.0': [{ package: relational, versionRange: '[11.0.1, )' }] } },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const row = result.value.Packages.find((pkg) => pkg.Id === relational);
+            assert.ok(row, 'the net10 update must be offered');
+            assert.strictEqual(row!.LatestVersion, '10.0.16');
+            assert.strictEqual(
+                (result.value.BlockedPackages ?? []).some((pkg) => pkg.Id === relational),
+                false,
+                'Identity.EntityFrameworkCore only exists in the net11 target and must not hold net10 back'
+            );
+        });
+
+        test('a net10 row of a multi-target project ignores the net11 parent (DependencyInjection, RID and platform keys)', async () => {
+            const di = 'Microsoft.Extensions.DependencyInjection';
+            const hosting = 'Microsoft.Extensions.Hosting';
+            const net10Windows = 'net10.0-windows10.0.26100.0';
+            const net10Entries: AssetsEntry[] = [
+                { id: di, version: '10.0.15' },
+                { id: hosting, version: '10.0.15', dependencies: { [di]: '[10.0.15, )' } },
+            ];
+            resolveProjects([scanProjectFixture('App', projectPath, [
+                [di, [conditionRow('net10.0', '10.0.15', ['net10.0', net10Windows])]],
+            ], ['net10.0', net10Windows, 'net11.0-windows'])]);
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': net10Entries,
+                    [net10Windows]: net10Entries,
+                    [`${net10Windows}/win-x64`]: net10Entries,
+                    'net11.0-windows': [
+                        { id: di, version: '11.0.1' },
+                        { id: hosting, version: '11.0.1', dependencies: { [di]: '[11.0.1, )' } },
+                    ],
+                },
+                direct: { 'net10.0': [di], [net10Windows]: [di], 'net11.0-windows': [di] },
+            });
+            stubNuGetCatalog({
+                [di]: { '10.0.15': {}, '10.0.16': {}, '11.0.1': {} },
+                [hosting]: {
+                    '10.0.15': {
+                        'net10.0': [{ package: di, versionRange: '[10.0.15, )' }],
+                        [net10Windows]: [{ package: di, versionRange: '[10.0.15, )' }],
+                    },
+                    '11.0.1': { 'net11.0-windows': [{ package: di, versionRange: '[11.0.1, )' }] },
+                },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const row = result.value.Packages.find((pkg) => pkg.Id === di);
+            assert.ok(row, 'the net10 update must be offered');
+            assert.strictEqual(row!.LatestVersion, '10.0.16');
+            assert.strictEqual((result.value.BlockedPackages ?? []).some((pkg) => pkg.Id === di), false);
+        });
+
+        test('an unconditional row is not blocked by a sibling project that does not reference it', async () => {
+            const pkcs = 'System.Security.Cryptography.Pkcs';
+            const xml = 'System.Security.Cryptography.Xml';
+            const packaging = 'NuGet.Packaging';
+            const consumerPath = addSiblingProject('Consumer');
+            resolveProjects([
+                scanProjectFixture('App', projectPath, [[pkcs, [sharedRow('10.0.15')]]], ['net10.0']),
+                scanProjectFixture('Consumer', consumerPath, [[xml, [sharedRow('11.0.0')]]], ['net10.0']),
+            ]);
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [
+                        { id: pkcs, version: '10.0.15' },
+                        { id: packaging, version: '8.0.0', dependencies: { [pkcs]: '[8.0.1, )' } },
+                    ],
+                },
+                direct: { 'net10.0': [pkcs] },
+            });
+            writeAssetsFixture(path.dirname(consumerPath), {
+                targets: {
+                    'net10.0': [
+                        { id: xml, version: '11.0.0', dependencies: { [pkcs]: '[11.0.0, )' } },
+                        { id: pkcs, version: '10.0.15' },
+                    ],
+                },
+                direct: { 'net10.0': [xml] },
+            });
+            stubNuGetCatalog({
+                [pkcs]: { '10.0.15': {}, '10.0.16': {} },
+                [xml]: { '11.0.0': { 'net10.0': [{ package: pkcs, versionRange: '[11.0.0, )' }] } },
+                [packaging]: { '8.0.0': { 'net10.0': [{ package: pkcs, versionRange: '[8.0.1, )' }] } },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const row = result.value.Packages.find((pkg) => pkg.Id === pkcs);
+            assert.ok(row, 'Pkcs 10.0.16 must be offered: the Xml parent lives in a project that never references Pkcs');
+            assert.strictEqual(row!.LatestVersion, '10.0.16');
+            assert.strictEqual((result.value.BlockedPackages ?? []).some((pkg) => pkg.Id === pkcs), false);
+        });
+
+        test('a blocked row lists only the ranges that reject the offered version', async () => {
+            const pkcs = 'System.Security.Cryptography.Pkcs';
+            const xml = 'System.Security.Cryptography.Xml';
+            const packaging = 'NuGet.Packaging';
+            resolveProjects([scanProjectFixture('App', projectPath, [[pkcs, [sharedRow('10.0.15')]]], ['net10.0'])]);
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [
+                        { id: pkcs, version: '10.0.15' },
+                        { id: packaging, version: '8.0.0', dependencies: { [pkcs]: '[8.0.1, )' } },
+                        { id: xml, version: '11.0.0', dependencies: { [pkcs]: '[11.0.0, )' } },
+                    ],
+                },
+                direct: { 'net10.0': [pkcs] },
+            });
+            stubNuGetCatalog({
+                [pkcs]: { '10.0.15': {}, '10.0.16': {} },
+                [xml]: { '11.0.0': { 'net10.0': [{ package: pkcs, versionRange: '[11.0.0, )' }] } },
+                [packaging]: { '8.0.0': { 'net10.0': [{ package: pkcs, versionRange: '[8.0.1, )' }] } },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const blocked = result.value.BlockedPackages?.find((pkg) => pkg.Id === pkcs);
+            assert.ok(blocked, 'Xml 11.0.0 holds Pkcs at 10.0.15');
+            assert.deepStrictEqual(blocked!.BlockedBy, [{
+                PackageId: xml,
+                InstalledVersion: '11.0.0',
+                Range: '[11.0.0, )',
+            }], 'the satisfied NuGet.Packaging range must not be listed');
+            assert.strictEqual(blocked!.Reason, 'System.Security.Cryptography.Xml 11.0.0 requires [11.0.0, )');
+        });
+
+        test('still blocked: a same-framework parent with an exact range holds the row', async () => {
+            const di = 'Microsoft.Extensions.DependencyInjection';
+            const hosting = 'Microsoft.Extensions.Hosting';
+            resolveProjects([scanProjectFixture('App', projectPath, [
+                [di, [conditionRow('net10.0', '10.0.15', ['net10.0'])]],
+            ], ['net10.0', 'net11.0'])]);
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [
+                        { id: di, version: '10.0.15' },
+                        { id: hosting, version: '10.0.15', dependencies: { [di]: '[10.0.15]' } },
+                    ],
+                    'net11.0': [
+                        { id: di, version: '11.0.1' },
+                        { id: hosting, version: '11.0.1', dependencies: { [di]: '[11.0.1, )' } },
+                    ],
+                },
+                direct: { 'net10.0': [di], 'net11.0': [di] },
+            });
+            stubNuGetCatalog({
+                [di]: { '10.0.15': {}, '10.0.16': {}, '11.0.1': {} },
+                [hosting]: {
+                    '10.0.15': { 'net10.0': [{ package: di, versionRange: '[10.0.15]' }] },
+                    '11.0.1': { 'net11.0': [{ package: di, versionRange: '[11.0.1, )' }] },
+                },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            assert.strictEqual(result.value.Packages.some((pkg) => pkg.Id === di), false, 'no unsafe version may be offered');
+            const blocked = result.value.BlockedPackages?.find((pkg) => pkg.Id === di);
+            assert.ok(blocked, 'the net10 conflict must stay visible');
+            assert.ok(
+                blocked!.BlockedBy?.some((entry) => entry.PackageId === hosting && entry.Range === '[10.0.15]'),
+                'the net10 Hosting pin is the reason'
+            );
+        });
+
+        test('still blocked: a sibling project holds the package at its central version under transitive pinning', async () => {
+            const pkcs = 'System.Security.Cryptography.Pkcs';
+            const xml = 'System.Security.Cryptography.Xml';
+            const consumerPath = addSiblingProject('Consumer');
+            resolveProjects([
+                scanProjectFixture('App', projectPath, [[pkcs, [sharedRow('10.0.15')]]], ['net10.0']),
+                scanProjectFixture('Consumer', consumerPath, [[xml, [sharedRow('11.0.0')]]], ['net10.0']),
+            ]);
+            writeAssetsFixture(workspaceDir, {
+                targets: { 'net10.0': [{ id: pkcs, version: '10.0.15' }] },
+                direct: { 'net10.0': [pkcs] },
+            });
+            writeAssetsFixture(path.dirname(consumerPath), {
+                targets: {
+                    'net10.0': [
+                        { id: xml, version: '11.0.0', dependencies: { [pkcs]: '[11.0.0, )' } },
+                        { id: pkcs, version: '10.0.15' },
+                    ],
+                },
+                direct: { 'net10.0': [xml] },
+                central: { 'net10.0': { [pkcs]: '10.0.15', [xml]: '11.0.0' } },
+                transitivePinning: true,
+            });
+            stubNuGetCatalog({
+                [pkcs]: { '10.0.15': {}, '10.0.16': {} },
+                [xml]: { '11.0.0': { 'net10.0': [{ package: pkcs, versionRange: '[11.0.0, )' }] } },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const blocked = result.value.BlockedPackages?.find((pkg) => pkg.Id === pkcs);
+            assert.ok(blocked, 'the pinned Consumer graph keeps Pkcs at 10.0.15');
+            assert.ok(blocked!.BlockedBy?.some((entry) => entry.PackageId === xml));
+        });
+
+        test('still blocked: a sibling reaches the package through a project reference', async () => {
+            const pkcs = 'System.Security.Cryptography.Pkcs';
+            const xml = 'System.Security.Cryptography.Xml';
+            const consumerPath = addSiblingProject('Consumer');
+            resolveProjects([
+                scanProjectFixture('App', projectPath, [[pkcs, [sharedRow('10.0.15')]]], ['net10.0']),
+                scanProjectFixture('Consumer', consumerPath, [[xml, [sharedRow('11.0.0')]]], ['net10.0']),
+            ]);
+            writeAssetsFixture(workspaceDir, {
+                targets: { 'net10.0': [{ id: pkcs, version: '10.0.15' }] },
+                direct: { 'net10.0': [pkcs] },
+            });
+            writeAssetsFixture(path.dirname(consumerPath), {
+                targets: {
+                    'net10.0': [
+                        { id: 'Lib', version: '1.0.0', type: 'project', dependencies: { [pkcs]: '10.0.15' } },
+                        { id: pkcs, version: '10.0.15' },
+                        { id: xml, version: '11.0.0', dependencies: { [pkcs]: '[11.0.0, )' } },
+                    ],
+                },
+                direct: { 'net10.0': [xml] },
+            });
+            stubNuGetCatalog({
+                [pkcs]: { '10.0.15': {}, '10.0.16': {} },
+                [xml]: { '11.0.0': { 'net10.0': [{ package: pkcs, versionRange: '[11.0.0, )' }] } },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const blocked = result.value.BlockedPackages?.find((pkg) => pkg.Id === pkcs);
+            assert.ok(blocked, 'Lib brings Pkcs 10.0.15 into Consumer, so Xml constrains it');
+            assert.ok(blocked!.BlockedBy?.some((entry) => entry.PackageId === xml));
+        });
+
+        test('preflight does not check a net10 selection against the net11 graph', async () => {
+            const relational = 'Microsoft.EntityFrameworkCore.Relational';
+            const identity = 'Microsoft.AspNetCore.Identity.EntityFrameworkCore';
+            stubProjectParsing(() => scanProjectFixture('App', projectPath, [
+                [relational, [conditionRow('net10.0', '10.0.15', ['net10.0'])]],
+                [identity, [conditionRow('net11.0', '11.0.1', ['net11.0'])]],
+            ], ['net10.0', 'net11.0']));
+            writeAssetsFixture(workspaceDir, efCoreFixture('11.0.1'));
+            stubNuGetCatalog({
+                [relational]: { '10.0.15': {}, '10.0.16': {} },
+                [identity]: { '11.0.1': { 'net11.0': [{ package: relational, versionRange: '[11.0.1, )' }] } },
+            });
+
+            const api = createHostAPI();
+            const result = await api.checkBatchUpdateAsync({
+                Updates: [{
+                    PackageId: relational,
+                    Version: '10.0.16',
+                    ProjectPaths: [projectPath],
+                    CpmCondition: "$(TargetFramework.StartsWith('net10.0'))",
+                    Scope: 'group',
+                }],
+                Transactional: true,
+            });
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            assert.deepStrictEqual(result.value.Conflicts, []);
+            assert.deepStrictEqual(
+                coreCallsTo('computeRequirementClosure').map((params) => params.tfms),
+                [['net10.0']]
+            );
+        });
+
+        test('preflight checks each condition row of the selection against its own frameworks', async () => {
+            const relational = 'Microsoft.EntityFrameworkCore.Relational';
+            const identity = 'Microsoft.AspNetCore.Identity.EntityFrameworkCore';
+            stubProjectParsing(() => scanProjectFixture('App', projectPath, [
+                [relational, [
+                    conditionRow('net10.0', '10.0.15', ['net10.0']),
+                    conditionRow('net11.0', '11.0.1', ['net11.0']),
+                ]],
+                [identity, [conditionRow('net11.0', '11.0.1', ['net11.0'])]],
+            ], ['net10.0', 'net11.0']));
+            writeAssetsFixture(workspaceDir, efCoreFixture('11.0.1'));
+            stubNuGetCatalog({
+                [relational]: { '10.0.15': {}, '10.0.16': {}, '11.0.1': {}, '11.0.2': {} },
+                [identity]: { '11.0.1': { 'net11.0': [{ package: relational, versionRange: '[11.0.1, )' }] } },
+            });
+
+            const api = createHostAPI();
+            const result = await api.checkBatchUpdateAsync({
+                Updates: [
+                    {
+                        PackageId: relational,
+                        Version: '10.0.16',
+                        ProjectPaths: [projectPath],
+                        CpmCondition: "$(TargetFramework.StartsWith('net10.0'))",
+                        Scope: 'group',
+                    },
+                    {
+                        PackageId: relational,
+                        Version: '11.0.2',
+                        ProjectPaths: [projectPath],
+                        CpmCondition: "$(TargetFramework.StartsWith('net11.0'))",
+                        Scope: 'group',
+                    },
+                ],
+                Transactional: true,
+            });
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            assert.deepStrictEqual(result.value.Conflicts, []);
+            const closures = coreCallsTo('computeRequirementClosure');
+            assert.deepStrictEqual(closures.map((params) => params.tfms), [['net10.0'], ['net11.0']]);
+            assert.deepStrictEqual(
+                closures.map((params) => params.selected),
+                [
+                    [{ id: relational, version: '10.0.16' }],
+                    [{ id: relational, version: '11.0.2' }],
+                ]
+            );
+        });
+
+        test('still blocked: preflight rejects a net10 selection that a net10 parent pins', async () => {
+            const di = 'Microsoft.Extensions.DependencyInjection';
+            const hosting = 'Microsoft.Extensions.Hosting';
+            stubProjectParsing(() => scanProjectFixture('App', projectPath, [
+                [di, [conditionRow('net10.0', '10.0.15', ['net10.0'])]],
+            ], ['net10.0']));
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [
+                        { id: di, version: '10.0.15' },
+                        { id: hosting, version: '10.0.15', dependencies: { [di]: '[10.0.15]' } },
+                    ],
+                },
+                direct: { 'net10.0': [di] },
+            });
+            stubNuGetCatalog({
+                [di]: { '10.0.15': {}, '10.0.16': {} },
+                [hosting]: { '10.0.15': { 'net10.0': [{ package: di, versionRange: '[10.0.15]' }] } },
+            });
+
+            const api = createHostAPI();
+            const result = await api.checkBatchUpdateAsync({
+                Updates: [{
+                    PackageId: di,
+                    Version: '10.0.16',
+                    ProjectPaths: [projectPath],
+                    CpmCondition: "$(TargetFramework.StartsWith('net10.0'))",
+                    Scope: 'group',
+                }],
+                Transactional: true,
+            });
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const conflict = result.value.Conflicts.find(
+                (entry) => entry.BlockedByPackageId.toLowerCase() === hosting.toLowerCase()
+            );
+            assert.ok(conflict, 'Hosting 10.0.15 pins DependencyInjection to 10.0.15');
+            assert.strictEqual(conflict!.RequiredRange, '[10.0.15]');
+        });
+
+        test('a netstandard2.0 library row stays blocked by a net10 consumer that pins it exactly', async () => {
+            const pkg = 'Pkg.Lib';
+            const parent = 'Pkg.Pinning';
+            const libPath = addSiblingProject('Lib');
+            resolveProjects([
+                scanProjectFixture('App', projectPath, [], ['net10.0']),
+                scanProjectFixture('Lib', libPath, [
+                    [pkg, [conditionRow('netstandard2.0', '1.0.0', ['netstandard2.0'])]],
+                ], ['netstandard2.0']),
+            ]);
+            writeAssetsFixture(path.dirname(libPath), {
+                targets: { 'netstandard2.0': [{ id: pkg, version: '1.0.0' }] },
+                direct: { 'netstandard2.0': [pkg] },
+            });
+            // The consumer builds for net10.0 and reaches Pkg.Lib through the project reference.
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [
+                        { id: 'Lib', version: '1.0.0', type: 'project', dependencies: { [pkg]: '1.0.0' } },
+                        { id: pkg, version: '1.0.0' },
+                        { id: parent, version: '1.0.0', dependencies: { [pkg]: '[1.0.0]' } },
+                    ],
+                },
+            });
+            stubNuGetCatalog({
+                [pkg]: { '1.0.0': {}, '1.1.0': {} },
+                [parent]: { '1.0.0': { 'net10.0': [{ package: pkg, versionRange: '[1.0.0]' }] } },
+            });
+
+            const result = await scanOutdatedAsync();
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            assert.strictEqual(result.value.Packages.some((entry) => entry.Id === pkg), false, 'no unsafe version may be offered');
+            const blocked = (result.value.BlockedPackages ?? []).find((entry) => entry.Id === pkg);
+            assert.ok(blocked, 'the net10 consumer keeps Pkg.Lib at 1.0.0');
+            assert.ok(blocked!.BlockedBy?.some((entry) => entry.PackageId === parent && entry.Range === '[1.0.0]'));
+        });
+
+        test('preflight checks an all-framework update against each framework\'s own resolution', async () => {
+            const shared = 'Pkg.Shared';
+            const leaf = 'Pkg.Leaf';
+            stubProjectParsing(() => scanProjectFixture('App', projectPath, [], ['net10.0', 'net11.0']));
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [{ id: shared, version: '10.0.15' }, { id: leaf, version: '10.0.15' }],
+                    'net11.0': [{ id: shared, version: '11.0.0' }, { id: leaf, version: '11.0.1' }],
+                },
+                direct: { 'net10.0': [shared, leaf], 'net11.0': [shared, leaf] },
+            });
+
+            const api = createHostAPI();
+            const result = await api.checkBatchUpdateAsync({
+                Updates: [{
+                    PackageId: shared,
+                    Version: '11.0.1',
+                    ProjectPaths: [projectPath],
+                    Scope: 'unconditional',
+                }],
+                Transactional: true,
+            });
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            const closures = coreCallsTo('computeRequirementClosure').map((params) => ({
+                tfms: params.tfms,
+                leaf: (params.effective as Record<string, string>)[leaf.toLowerCase()],
+            }));
+            assert.deepStrictEqual(closures, [
+                { tfms: ['net10.0'], leaf: '10.0.15' },
+                { tfms: ['net11.0'], leaf: '11.0.1' },
+            ], 'the net11 dependency group is judged against the net11 leaf, not the net10 one');
+        });
+
+        test('preflight does not hold back an update whose blocker is updated in the same framework', async () => {
+            const pinned = 'Pkg.Pinned';
+            const pinner = 'Pkg.Pinner';
+            stubProjectParsing(() => scanProjectFixture('App', projectPath, [
+                [pinned, [
+                    conditionRow('net10.0', '10.0.15', ['net10.0']),
+                    conditionRow('net11.0', '11.0.1', ['net11.0']),
+                ]],
+                [pinner, [{ ...sharedRow('10.0.15'), Tfms: ['net10.0', 'net11.0'] }]],
+            ], ['net10.0', 'net11.0']));
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [
+                        { id: pinned, version: '10.0.15' },
+                        { id: pinner, version: '10.0.15', dependencies: { [pinned]: '[10.0.15]' } },
+                    ],
+                    'net11.0': [
+                        { id: pinned, version: '11.0.1' },
+                        { id: pinner, version: '11.0.1', dependencies: { [pinned]: '[11.0.1, )' } },
+                    ],
+                },
+                direct: { 'net10.0': [pinned, pinner], 'net11.0': [pinned, pinner] },
+            });
+            stubNuGetCatalog({
+                [pinned]: { '10.0.15': {}, '10.0.16': {}, '11.0.1': {} },
+                [pinner]: {
+                    '10.0.15': { 'net10.0': [{ package: pinned, versionRange: '[10.0.15]' }] },
+                    '10.0.16': {},
+                    '11.0.1': { 'net11.0': [{ package: pinned, versionRange: '[11.0.1, )' }] },
+                },
+            });
+
+            const api = createHostAPI();
+            const result = await api.checkBatchUpdateAsync({
+                Updates: [
+                    {
+                        PackageId: pinned,
+                        Version: '10.0.16',
+                        ProjectPaths: [projectPath],
+                        CpmCondition: "$(TargetFramework.StartsWith('net10.0'))",
+                        Scope: 'group',
+                    },
+                    {
+                        PackageId: pinner,
+                        Version: '10.0.16',
+                        ProjectPaths: [projectPath],
+                        Scope: 'unconditional',
+                    },
+                ],
+                Transactional: true,
+            });
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            assert.deepStrictEqual(
+                result.value.Conflicts,
+                [],
+                'Pkg.Pinner is updated in the same framework, so its old pin no longer holds Pkg.Pinned'
+            );
+        });
+
+        test('an unconditional update is judged only by the frameworks its shared line covers', async () => {
+            const pkg = 'Pkg.Shared';
+            stubProjectParsing(() => scanProjectFixture('App', projectPath, [
+                [pkg, [
+                    { ...sharedRow('10.0.15'), Tfms: ['net10.0'] },
+                    conditionRow('net11.0', '11.0.0', ['net11.0']),
+                ]],
+            ], ['net10.0', 'net11.0']));
+            writeAssetsFixture(workspaceDir, {
+                targets: {
+                    'net10.0': [{ id: pkg, version: '10.0.15' }],
+                    'net11.0': [{ id: pkg, version: '11.0.0' }],
+                },
+                direct: { 'net10.0': [pkg], 'net11.0': [pkg] },
+            });
+
+            const api = createHostAPI();
+            const result = await api.checkBatchUpdateAsync({
+                Updates: [{
+                    PackageId: pkg,
+                    Version: '10.0.16',
+                    ProjectPaths: [projectPath],
+                    Scope: 'unconditional',
+                }],
+                Transactional: true,
+            });
+
+            assert.ok(result.ok, result.ok ? '' : result.error);
+            assert.deepStrictEqual(
+                coreCallsTo('computeRequirementClosure').map((params) => params.tfms),
+                [['net10.0']],
+                'the shared line covers net10.0 only; net11.0 has its own line'
+            );
+        });
     });
 
     // ----------------------------------------------------------------

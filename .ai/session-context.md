@@ -8,6 +8,23 @@
 
 ---
 
+## Completed: False "blocked" updates in the outdated scan (2026-12-08)
+
+Plan `.ai/plans/fix-false-blocked-updates.md`; record `.ai/completed/fix-false-blocked-updates.md`.
+Branch `claude/fix-false-blocked-updates-afce24`, committed, not pushed. Written by Claude Code.
+
+- **Rule**: assets targets are never merged. A row is constrained by its own projects' targets for
+  its frameworks, plus projects that get the package through a project reference or central
+  transitive pinning at the row's version (`utilities/assets-graph.ts`).
+- **Core**: CPM version lines now carry `Tfms` (every framework the line covers); `Tfm` is still
+  only the first.
+- **Preflight**: the batch check runs per framework with the same rules.
+- **Known limits**: a sibling project's purely transitive use is ignored without pinning;
+  restore with rollback remains the safety net.
+- **Open**: `npm audit` fails on dev dependencies (16 advisories), unrelated to this change.
+
+---
+
 ## Completed: CPM benchmark re-run on .NET 10 (2026-11-11)
 
 Request: re-run the TypeScript-vs-.NET CPM benchmark now that the sidecar targets net10.0.
