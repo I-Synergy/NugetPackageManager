@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Local mirror of the GitHub Actions quality gate (.github/workflows/quality-gate.yml).
+// Local mirror of the GitHub Actions quality gate (.github/workflows/ci.yml).
 // Run this before committing so a red pipeline is fixed locally, not after the push.
 //
 // Usage: node tools/quality-gate.mjs [--coverage] [--fix] [--skip-build] [--skip-tests] [--help]

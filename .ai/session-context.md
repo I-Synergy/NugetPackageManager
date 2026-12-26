@@ -8,6 +8,15 @@
 
 ---
 
+## Current: only a change for users publishes a version (2026-12-26)
+
+Written by Claude Code. `ci.yml` builds only for files in its `paths` list, and replaces `quality-gate.yml`, which ran the
+same checks a second time. `release.yml` publishes only when `tools/release-needed.mjs` finds a change in what users install.
+Package updates arrive as pull requests on `orchestration/packages`. The projects under `Fixtures` keep their old packages on
+purpose, and no update may touch them.
+
+---
+
 ## Completed: SonarCloud S8949 in `NdjsonServer` (2026-12-08)
 
 The one new-code issue on `main` is fixed: the failure log writes with an explicit

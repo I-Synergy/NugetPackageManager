@@ -285,8 +285,8 @@ through `npm run esbuild` / `npm run quality`.
 
 ### Release versioning
 
-Versions are automatic and are never bumped by hand. A push to `main` runs
-`.github/workflows/release.yml`, which derives `YYYY.1MMdd.1HHmm` from the UTC build
+Versions are automatic and are never bumped by hand. A push to `main` that changes
+the published extension runs `.github/workflows/release.yml` to the end (`tools/release-needed.mjs` decides). It derives `YYYY.1MMdd.1HHmm` from the UTC build
 time (the same scheme as the AI repo), sets it for the build only, publishes the `.vsix`,
 and tags the commit with that build number (no `v` prefix). No changelog or
 release-notes file is committed and `main` is not modified.

@@ -1,17 +1,49 @@
 name: CI
 
+# What starts a build: edit the list under "paths". Only a change to one of these files builds and tests. "**" crosses
+# folders, and a line with "!" takes files out again. Everything else is skipped. A pull request is
+# reported when a project uses a file that is not in this list. Start CI by hand on a branch to try out a workflow.
 on:
   push:
-    branches:
-      - '**'
+    branches: [main]
+    paths: &what-starts-a-build
+      - 'src/**'
+      - 'tests/**'
+      - 'tools/**' # scripts of the build, the quality gate and the documentation
+      - 'resources/**'
+      - 'docs/images/icon.png' # the icon of the extension
+      - 'package.json'
+      - 'package-lock.json'
+      - '.npmrc'
+      - 'tsconfig*.json'
+      - 'eslint.config.mjs'
+      - 'esbuild.js'
+      - 'test-path-register.cjs'
+      - '.vscode-test.js'
+      - '.vscodeignore' # decides what is in the extension
+      - '*.slnx'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - '!**/*.md'
   pull_request:
-    branches:
-      - main
+    branches: [main]
+    paths: *what-starts-a-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer build of the same branch or pull request replaces the older one. Publishing (release.yml) is never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
@@ -48,8 +80,14 @@ jobs:
       - name: Security audit
         run: npm audit --audit-level=high
 
-      - name: Run Tests
-        run: |
-          rm -rf out
-          npm run test-compile
-          xvfb-run -a npm test
+      - name: Tests with coverage
+        run: xvfb-run -a npm run test:coverage
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          if-no-files-found: ignore
+          retention-days: 7

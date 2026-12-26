@@ -36,7 +36,9 @@ in place.
 ## Automatic versioning
 
 Versions are **not bumped by hand** — the same scheme as the I-Synergy/AI repo.
-Every push to `main` runs `.github/workflows/release.yml`, which:
+A push to `main` runs `.github/workflows/release.yml`. It stops when nothing users install changed
+since the last release tag (`tools/release-needed.mjs`, with the list `SHIPPED_PATHS` at the top of
+the workflow). Otherwise it:
 
 1. derives a UTC build number in the form `YYYY.1MMdd.1HHmm` (for example `2026.11030.1425`),
 2. skips the run when the tag already exists,
@@ -55,8 +57,8 @@ and pass `YYYY.1MMdd.1HHmm` as the build number.
 
 ## Quality gate
 
-`release.yml` runs `npm run quality` before packaging. The same checks also run on every
-push and pull request in `.github/workflows/quality-gate.yml`:
+`release.yml` runs `npm run quality` before packaging. The same checks also run on
+pull requests and on `main` in `.github/workflows/ci.yml`, when a file in its `paths` list changed:
 
 ```bash
 npm run quality            # build, lint (ESLint + SonarJS), type check, tests, npm audit
