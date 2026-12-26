@@ -17,12 +17,15 @@ import { pathToFileURL } from "node:url";
 /** Parts of package.json that never reach a user. The lock file shows which package versions do. */
 const DEVELOPMENT_ONLY = ["version", "scripts", "devDependencies", "overrides"];
 
+/** The place of git on the Linux runners, so nothing else in PATH can take over. */
+const GIT = "/usr/bin/git";
+
 const WILDCARDS = { "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*" };
 
 /** The same meaning as `paths` in GitHub Actions: `**` crosses folders and `*` does not. */
 export function expression(pattern) {
-  const parts = pattern.split(/(\*\*\/|\*\*|\*)/);
-  return new RegExp(`^${parts.map((part) => WILDCARDS[part] ?? part.replaceAll(/[.+?^${}()|[\]\\]/g, String.raw`\$&`)).join("")}$`);
+  const parts = pattern.split(/(\*\*\/|\*\*|\*)/).map((part) => WILDCARDS[part] ?? part.replaceAll(/[.+?^${}()|[\]\\]/g, String.raw`\$&`));
+  return new RegExp(`^${parts.join("")}$`);
 }
 
 export function isShipped(file, patterns) {
@@ -58,7 +61,7 @@ export function changedVersions(before, after) {
 }
 
 function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return execFileSync(GIT, args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 }
 
 function filesAt(ref) {
@@ -82,7 +85,7 @@ function reasonsSince(tag, patterns) {
 
 function lastRelease() {
   try {
-    return execFileSync("git", ["describe", "--tags", "--abbrev=0", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return git("describe", "--tags", "--abbrev=0", "HEAD").trim();
   } catch {
     return "";
   }
