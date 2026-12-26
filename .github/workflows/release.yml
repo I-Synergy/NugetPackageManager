@@ -1,9 +1,9 @@
-# Release versioning on every push to main.
+# Release versioning on a push to main that changes the published extension.
 #
 # Versions are never bumped by hand. Each release derives its version from the
 # UTC build time in the form YYYY.1MMdd.1HHmm (the same scheme as the AI repo):
-#   1. derive the build number (or accept one via workflow_dispatch),
-#   2. stop when the tag already exists,
+#   1. stop when nothing in the extension changed since the last release (tools/release-needed.mjs),
+#   2. derive the build number (or accept one via workflow_dispatch) and stop when the tag already exists,
 #   3. set the derived version in package.json for this run only,
 #   4. run the quality gate, package and publish the .vsix,
 #   5. tag the commit with the build number (no `v` prefix) and create a
@@ -34,6 +34,18 @@ concurrency:
   group: release-main
   cancel-in-progress: false
 
+# What is published: edit this list. Only a change to one of these files, to an npm package that is part of the extension or
+# to a NuGet package used under src/ publishes a new version. Documents, tests, workflows and development packages do not.
+env:
+  SHIPPED_PATHS: |
+    src/**
+    resources/**
+    docs/images/icon.png
+    esbuild.js
+    .vscodeignore
+    Directory.Build.props
+    !**/*.md
+
 jobs:
   # Open VSX trusted publishing: this job runs in the GitHub environment `production`, and
   # the publisher registration on open-vsx.org must name that same environment so the OIDC
@@ -59,6 +71,11 @@ jobs:
         with:
           node-version: lts/*
 
+      # Compared with the last release, so a change that was skipped before still counts. A run started by hand always publishes.
+      - name: Check what changed for users
+        id: content
+        run: node tools/release-needed.mjs
+
       # The quality gate below includes the C# build and tests, and packaging publishes the
       # core into dist/core. `global.json` pins exactly SDK 11.0.101 (the sidecar targets
       # net10.0).
@@ -83,13 +100,16 @@ jobs:
           fi
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
 
-      - name: Skip when the tag already exists
+      - name: Skip when nothing changed for users or the tag already exists
         id: check
         env:
           BUILD_NUMBER: ${{ steps.build.outputs.build_number }}
+          NEEDED: ${{ github.event_name == 'workflow_dispatch' || steps.content.outputs.needed == 'true' }}
         run: |
           set -euo pipefail
-          if git ls-remote --exit-code --tags origin "refs/tags/${BUILD_NUMBER}" >/dev/null 2>&1; then
+          if [ "$NEEDED" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/${BUILD_NUMBER}" >/dev/null 2>&1; then
             echo "::notice::Tag ${BUILD_NUMBER} already exists; skipping release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
