@@ -1,0 +1,29 @@
+using {ApplicationName}.Common.Constants;
+using {ApplicationName}.Common.Enumerations;
+using {ApplicationName}.Models;
+
+namespace {ApplicationName}.Abstractions.Services;
+
+/// <summary>
+/// Reads and changes {entities} through the API. Heads depend on this interface only.
+/// </summary>
+public interface I{ApplicationName}ApiService
+{
+    /// <summary>Gets one page of {entities}, ordered by name. The server reduces a page size above its maximum.</summary>
+    /// <param name="page">The one-based page number.</param>
+    /// <param name="pageSize">The number of rows requested.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    Task<{Entity}Page> Get{Entities}Async(int page = 1, int pageSize = PagingLimits.DefaultPageSize, CancellationToken cancellationToken = default);
+
+    /// <summary>Gets one {entity} by its identifier, or null when it does not exist.</summary>
+    Task<{Entity}?> Get{Entity}ByIdAsync(Guid {entity}Id, CancellationToken cancellationToken = default);
+
+    /// <summary>Creates the {entity} and returns its identifier.</summary>
+    Task<Guid> Create{Entity}Async(string name, string? description, CancellationToken cancellationToken = default);
+
+    /// <summary>Updates the {entity}. Returns false when it does not exist.</summary>
+    Task<bool> Update{Entity}Async(Guid {entity}Id, string name, string? description, {Entity}Status status, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes the {entity}. Returns false when it does not exist.</summary>
+    Task<bool> Delete{Entity}Async(Guid {entity}Id, CancellationToken cancellationToken = default);
+}

@@ -1,0 +1,32 @@
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using {ApplicationName}.HealthChecks;
+
+namespace {ApplicationName}.Extensions;
+
+/// <summary>
+/// Registers the web head's health checks.
+/// </summary>
+public static class ServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers the liveness check, which does no I/O, and the readiness check, which probes the API. Both are served
+    /// ahead of the rest of the pipeline, on <c>/health/live</c> and <c>/health/ready</c>.
+    /// </summary>
+    /// <param name="services">The service collection to register into.</param>
+    /// <returns>The same service collection, so calls can be chained.</returns>
+    public static IServiceCollection AddWebHealthChecks(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddHealthChecks()
+            .AddCheck("self", () => HealthCheckResult.Healthy(), ["live"])
+            .AddCheck<ApiHealthCheck>("api", tags: ["ready"], timeout: ApiHealthCheck.Timeout);
+
+        // The first registered filter is the outermost one. The host filter of the framework is already registered.
+        services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter, HealthProbeStartupFilter>());
+
+        return services;
+    }
+}

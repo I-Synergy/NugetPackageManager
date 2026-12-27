@@ -7,30 +7,27 @@
  * - ASP.NET Core Web API controllers and minimal APIs
  * - Wolverine message handling (commands/queries)
  * - MartenDB document storage
- * - JWT authentication and authorization
+ * - Token validation with OpenIddict, and authorization
  * - Request validation and error handling
- * - API versioning and Swagger documentation
+ * - API versioning and OpenAPI documentation
  *
  * Technologies:
  * - ASP.NET Core 8.0+
  * - Wolverine for CQRS
  * - MartenDB for persistence
- * - JWT Bearer authentication
- * - FluentValidation for request validation
+ * - OpenIddict token validation
+ * - Data Annotations and IValidatableObject for request validation
  *
  * Lines: ~550
  * Complexity: Intermediate
  */
 
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.IdentityModel.Tokens;
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
-using System.Text;
-using FluentValidation;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using System.ComponentModel.DataAnnotations;
 using Marten;
+using OpenIddict.Validation.AspNetCore;
 using Wolverine;
 
 // ============================================================================
@@ -42,64 +39,33 @@ var builder = WebApplication.CreateBuilder(args);
 // Configure services
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(c =>
-{
-    c.SwaggerDoc("v1", new() { Title = "Blog API", Version = "v1" });
-    c.AddSecurityDefinition("Bearer", new()
-    {
-        Description = "JWT Authorization header using Bearer scheme",
-        Name = "Authorization",
-        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
-        Type = Microsoft.OpenApi.Models.SecuritySchemeType.ApiKey,
-        Scheme = "Bearer"
-    });
-    c.AddSecurityRequirement(new()
-    {
-        {
-            new()
-            {
-                Reference = new()
-                {
-                    Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
-                    Id = "Bearer"
-                }
-            },
-            Array.Empty<string>()
-        }
-    });
-});
+builder.Services.AddOpenApi();
 
-// Configure JWT authentication
-var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = Encoding.ASCII.GetBytes(jwtSettings["SecretKey"] ?? "YourSecretKeyHere123456789012345678901234567890");
-
-builder.Services.AddAuthentication(options =>
-{
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.RequireHttpsMetadata = false;
-    options.SaveToken = true;
-    options.TokenValidationParameters = new TokenValidationParameters
+// Validate access tokens with OpenIddict. Tokens are issued by OpenIddict in the identity service (authorization code
+// flow with PKCE); this API only validates them, so no signing secret is configured here.
+// Required settings throw at startup; there are no fallback values.
+// Packages: OpenIddict.Validation.AspNetCore and OpenIddict.Validation.SystemNetHttp.
+builder.Services.AddOpenIddict()
+    .AddValidation(options =>
     {
-        ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(secretKey),
-        ValidateIssuer = false,
-        ValidateAudience = false,
-        ClockSkew = TimeSpan.Zero
-    };
-});
+        options.SetIssuer(builder.Configuration["Identity:Authority"]
+            ?? throw new InvalidOperationException("Identity:Authority is required."));
+        options.AddAudiences(builder.Configuration["Identity:Audience"]
+            ?? throw new InvalidOperationException("Identity:Audience is required."));
+        options.UseSystemNetHttp();
+        options.UseAspNetCore();
+    });
+
+builder.Services.AddAuthentication(OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme);
 
 builder.Services.AddAuthorization();
 
-// Configure MartenDB
+// Configure MartenDB. The connection string is required; there is no fallback password.
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is required.");
+
 builder.Services.AddMarten(opts =>
 {
-    var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-        ?? "Host=localhost;Database=blog_api;Username=postgres;Password=postgres";
-
     opts.Connection(connectionString);
     opts.AutoCreateSchemaObjects = Marten.Schema.AutoCreate.CreateOrUpdate;
 
@@ -115,16 +81,12 @@ builder.Services.AddMarten(opts =>
 // Configure Wolverine
 builder.Host.UseWolverine();
 
-// Configure FluentValidation
-builder.Services.AddValidatorsFromAssemblyContaining<CreatePostRequestValidator>();
-
 var app = builder.Build();
 
 // Configure middleware pipeline
 if (app.Environment.IsDevelopment())
 {
-    app.UseSwagger();
-    app.UseSwaggerUI();
+    app.MapOpenApi();
 }
 
 app.UseAuthentication();
@@ -180,16 +142,6 @@ public class Post
     }
 }
 
-public class User
-{
-    public Guid Id { get; set; }
-    public string Email { get; set; } = string.Empty;
-    public string Name { get; set; } = string.Empty;
-    public string PasswordHash { get; set; } = string.Empty;
-    public string Role { get; set; } = "User";
-    public DateTime CreatedAt { get; set; }
-}
-
 // ============================================================================
 // COMMANDS & QUERIES
 // ============================================================================
@@ -216,11 +168,14 @@ public record GetPostsQuery(
     int Page = 1,
     int PageSize = 20,
     string? Search = null,
-    bool? PublishedOnly = null);
+    bool? PublishedOnly = null)
+{
+    // Set by the controller from the token, never bound from the request
+    [BindNever]
+    public string? CallerId { get; init; }
+}
 
 public record GetPostByIdQuery(Guid Id);
-
-public record LoginCommand(string Email, string Password);
 
 // ============================================================================
 // DTOs
@@ -245,53 +200,32 @@ public record PagedResult<T>(
     int PageSize,
     int TotalPages);
 
-public record CreatePostRequest(
-    string Title,
-    string Content,
-    List<string>? Tags);
-
-public record UpdatePostRequest(
-    string Title,
-    string Content,
-    List<string>? Tags);
-
-public record LoginRequest(string Email, string Password);
-
-public record LoginResponse(string Token, string Email, string Name);
-
-// ============================================================================
-// REQUEST VALIDATORS
-// ============================================================================
-
-public class CreatePostRequestValidator : AbstractValidator<CreatePostRequest>
+public sealed record CreatePostRequest : IValidatableObject
 {
-    public CreatePostRequestValidator()
+    [Required, MaxLength(200)]
+    public string Title { get; init; } = string.Empty;
+
+    [Required, MinLength(10)]
+    public string Content { get; init; } = string.Empty;
+
+    public List<string>? Tags { get; init; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        RuleFor(x => x.Title)
-            .NotEmpty().WithMessage("Title is required")
-            .MaximumLength(200).WithMessage("Title cannot exceed 200 characters");
-
-        RuleFor(x => x.Content)
-            .NotEmpty().WithMessage("Content is required")
-            .MinimumLength(10).WithMessage("Content must be at least 10 characters");
-
-        RuleForEach(x => x.Tags)
-            .MaximumLength(50).WithMessage("Each tag cannot exceed 50 characters");
+        if (Tags?.Any(tag => tag.Length > 50) == true)
+            yield return new ValidationResult("Each tag cannot exceed 50 characters", new[] { nameof(Tags) });
     }
 }
 
-public class UpdatePostRequestValidator : AbstractValidator<UpdatePostRequest>
+public sealed record UpdatePostRequest
 {
-    public UpdatePostRequestValidator()
-    {
-        RuleFor(x => x.Title)
-            .NotEmpty().WithMessage("Title is required")
-            .MaximumLength(200).WithMessage("Title cannot exceed 200 characters");
+    [Required, MaxLength(200)]
+    public string Title { get; init; } = string.Empty;
 
-        RuleFor(x => x.Content)
-            .NotEmpty().WithMessage("Content is required")
-            .MinimumLength(10).WithMessage("Content must be at least 10 characters");
-    }
+    [Required, MinLength(10)]
+    public string Content { get; init; } = string.Empty;
+
+    public List<string>? Tags { get; init; }
 }
 
 // ============================================================================
@@ -424,10 +358,17 @@ public class GetPostsHandler
 
     public async Task<PagedResult<PostResponse>> Handle(GetPostsQuery query)
     {
-        _logger.LogInformation("Retrieving posts - Page: {Page}, PageSize: {PageSize}",
-            query.Page, query.PageSize);
+        // Bound the page so one anonymous request cannot pull the whole collection
+        var page = Math.Max(query.Page, 1);
+        var pageSize = Math.Clamp(query.PageSize, 1, 100);
 
-        var queryable = _session.Query<Post>();
+        _logger.LogInformation("Retrieving posts - Page: {Page}, PageSize: {PageSize}",
+            page, pageSize);
+
+        // A draft is visible to its author only
+        var callerId = query.CallerId ?? string.Empty;
+        IQueryable<Post> queryable = _session.Query<Post>()
+            .Where(x => x.IsPublished || x.AuthorId == callerId);
 
         // Apply filters
         if (query.PublishedOnly == true)
@@ -443,17 +384,17 @@ public class GetPostsHandler
         // Apply pagination and ordering
         var posts = await queryable
             .OrderByDescending(x => x.CreatedAt)
-            .Skip((query.Page - 1) * query.PageSize)
-            .Take(query.PageSize)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync();
 
         var responses = posts.Select(p => new PostResponse(
             p.Id, p.Title, p.Content, p.AuthorId, p.AuthorName,
             p.IsPublished, p.CreatedAt, p.UpdatedAt, p.PublishedAt, p.Tags)).ToList();
 
-        var totalPages = (int)Math.Ceiling(totalCount / (double)query.PageSize);
+        var totalPages = (int)Math.Ceiling(totalCount / (double)pageSize);
 
-        return new PagedResult<PostResponse>(responses, totalCount, query.Page, query.PageSize, totalPages);
+        return new PagedResult<PostResponse>(responses, totalCount, page, pageSize, totalPages);
     }
 }
 
@@ -481,41 +422,8 @@ public class GetPostByIdHandler
 // AUTHENTICATION
 // ============================================================================
 
-public class AuthService
-{
-    private readonly IConfiguration _configuration;
-
-    public AuthService(IConfiguration configuration)
-    {
-        _configuration = configuration;
-    }
-
-    public string GenerateJwtToken(string userId, string email, string name, string role)
-    {
-        var jwtSettings = _configuration.GetSection("JwtSettings");
-        var secretKey = Encoding.ASCII.GetBytes(
-            jwtSettings["SecretKey"] ?? "YourSecretKeyHere123456789012345678901234567890");
-
-        var tokenHandler = new JwtSecurityTokenHandler();
-        var tokenDescriptor = new SecurityTokenDescriptor
-        {
-            Subject = new ClaimsIdentity(new[]
-            {
-                new Claim(ClaimTypes.NameIdentifier, userId),
-                new Claim(ClaimTypes.Email, email),
-                new Claim(ClaimTypes.Name, name),
-                new Claim(ClaimTypes.Role, role)
-            }),
-            Expires = DateTime.UtcNow.AddHours(8),
-            SigningCredentials = new SigningCredentials(
-                new SymmetricSecurityKey(secretKey),
-                SecurityAlgorithms.HmacSha256Signature)
-        };
-
-        var token = tokenHandler.CreateToken(tokenDescriptor);
-        return tokenHandler.WriteToken(token);
-    }
-}
+// Sign-in and token issuance belong to OpenIddict in the identity service. Add no password grant and no endpoint that
+// mints a token here. OpenIddict keeps the JWT claim names, so the controllers read "sub" and "name".
 
 // ============================================================================
 // CONTROLLERS
@@ -539,7 +447,10 @@ public class PostsController : ControllerBase
     public async Task<ActionResult<PagedResult<PostResponse>>> GetAll(
         [FromQuery] GetPostsQuery query)
     {
-        var result = await _messageBus.InvokeAsync<PagedResult<PostResponse>>(query);
+        // The handler returns published posts plus the caller's own drafts
+        var scoped = query with { CallerId = User.FindFirst("sub")?.Value };
+
+        var result = await _messageBus.InvokeAsync<PagedResult<PostResponse>>(scoped);
         return Ok(result);
     }
 
@@ -551,7 +462,10 @@ public class PostsController : ControllerBase
         var query = new GetPostByIdQuery(id);
         var result = await _messageBus.InvokeAsync<PostResponse?>(query);
 
-        if (result == null) return NotFound();
+        // A draft is a 404 for everyone except its author
+        var callerId = User.FindFirst("sub")?.Value;
+        if (result == null || (!result.IsPublished && result.AuthorId != callerId))
+            return NotFound();
         return Ok(result);
     }
 
@@ -561,8 +475,11 @@ public class PostsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<PostResponse>> Create([FromBody] CreatePostRequest request)
     {
-        var userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "unknown";
-        var userName = User.FindFirst(ClaimTypes.Name)?.Value ?? "Unknown User";
+        // No shared fallback id: callers without the claim would own each other's posts
+        if (User.FindFirst("sub")?.Value is not { Length: > 0 } userId)
+            return Unauthorized();
+
+        var userName = User.FindFirst("name")?.Value ?? "Unknown User";
 
         var command = new CreatePostCommand(
             request.Title,
@@ -584,7 +501,8 @@ public class PostsController : ControllerBase
         Guid id,
         [FromBody] UpdatePostRequest request)
     {
-        var userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+        if (User.FindFirst("sub")?.Value is not { Length: > 0 } userId)
+            return Unauthorized();
 
         var command = new UpdatePostCommand(
             id,
@@ -611,7 +529,8 @@ public class PostsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Delete(Guid id)
     {
-        var userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+        if (User.FindFirst("sub")?.Value is not { Length: > 0 } userId)
+            return Unauthorized();
 
         var command = new DeletePostCommand(id, userId);
 
@@ -625,38 +544,5 @@ public class PostsController : ControllerBase
         {
             return Forbid();
         }
-    }
-}
-
-[ApiController]
-[Route("api/[controller]")]
-public class AuthController : ControllerBase
-{
-    private readonly AuthService _authService;
-
-    public AuthController(AuthService authService)
-    {
-        _authService = authService;
-    }
-
-    [HttpPost("login")]
-    [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public ActionResult<LoginResponse> Login([FromBody] LoginRequest request)
-    {
-        // NOTE: In production, validate against database with hashed passwords
-        // This is a simplified example
-        if (request.Email == "admin@example.com" && request.Password == "password123")
-        {
-            var token = _authService.GenerateJwtToken(
-                Guid.NewGuid().ToString(),
-                request.Email,
-                "Admin User",
-                "Admin");
-
-            return Ok(new LoginResponse(token, request.Email, "Admin User"));
-        }
-
-        return Unauthorized();
     }
 }

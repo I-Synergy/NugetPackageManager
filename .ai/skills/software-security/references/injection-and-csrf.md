@@ -8,31 +8,32 @@ Baseline secure-coding rules plus SQL injection, XSS and CSRF prevention pattern
 #### Data Annotations Validation
 
 ```csharp
-// File: {ApplicationName}.Domain.{Domain}/Features/{Entity}/Commands/Create{Entity}Command.cs
+// File: {ApplicationName}.Domains/Features/{Entities}/Commands/Create{Entity}Command.cs
 
 using System.ComponentModel.DataAnnotations;
 
 /// <summary>
 /// Command to create a {entity} with comprehensive validation.
 /// </summary>
-public sealed record Create{Entity}Command(
+public sealed record Create{Entity}Command : ICommand<Create{Entity}Response>, IValidatableObject
+{
     [Required(ErrorMessage = "Name is required")]
     [StringLength(100, MinimumLength = 3, ErrorMessage = "Name must be between 3 and 100 characters")]
     [RegularExpression(@"^[a-zA-Z0-9\s\-]+$", ErrorMessage = "Name contains invalid characters")]
-    string Name,
+    public string Name { get; init; } = string.Empty;
 
     [Required]
     [Range(0.01, 1000000.00, ErrorMessage = "Amount must be between 0.01 and 1,000,000")]
-    decimal Amount,
+    public decimal Amount { get; init; }
 
     [Required]
     [EmailAddress(ErrorMessage = "Invalid email address")]
-    string Email,
+    public string Email { get; init; } = string.Empty;
 
     [Url(ErrorMessage = "Invalid URL")]
-    string? WebsiteUrl
-) : ICommand<Create{Entity}Response>, IValidatableObject
-{
+    public string? WebsiteUrl { get; init; }
+
+    public DateTimeOffset StartDate { get; init; }
     /// <summary>
     /// Custom validation logic.
     /// </summary>
@@ -69,7 +70,8 @@ using System.Text.RegularExpressions;
 public static class InputSanitizer
 {
     /// <summary>
-    /// Sanitizes a string by removing potentially dangerous characters.
+    /// Removes control characters and trims the input. This is not an XSS or injection defence:
+    /// tag blocklists are bypassed easily. Encode on output with OutputEncoder.HtmlEncode and use parameterized queries.
     /// </summary>
     public static string SanitizeString(string input)
     {
@@ -78,12 +80,6 @@ public static class InputSanitizer
 
         // Remove control characters
         input = Regex.Replace(input, @"[\x00-\x1F\x7F]", string.Empty);
-
-        // Remove script tags
-        input = Regex.Replace(input, @"<script[^>]*>.*?</script>", string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline);
-
-        // Remove potentially dangerous HTML
-        input = Regex.Replace(input, @"<[^>]+>", string.Empty);
 
         return input.Trim();
     }
@@ -228,7 +224,7 @@ public async Task<List<{Entity}>> Search{Entities}Safe(string searchTerm)
 ### Content Security Policy (CSP)
 
 ```csharp
-// File: {ApplicationName}.Services.API/Middleware/SecurityHeadersMiddleware.cs
+// File: {ApplicationName}.Service.Api/Middleware/SecurityHeadersMiddleware.cs
 
 public sealed class SecurityHeadersMiddleware
 {
@@ -241,33 +237,30 @@ public sealed class SecurityHeadersMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
+        // Assign, do not Add: Add throws when the header is already set
         // Content Security Policy
-        context.Response.Headers.Add(
-            "Content-Security-Policy",
+        context.Response.Headers["Content-Security-Policy"] =
             "default-src 'self'; " +
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+            "script-src 'self'; " +
             "style-src 'self' 'unsafe-inline'; " +
             "img-src 'self' data: https:; " +
             "font-src 'self'; " +
             "connect-src 'self'; " +
-            "frame-ancestors 'none'");
+            "frame-ancestors 'none'";
 
         // X-Content-Type-Options
-        context.Response.Headers.Add("X-Content-Type-Options", "nosniff");
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
 
         // X-Frame-Options
-        context.Response.Headers.Add("X-Frame-Options", "DENY");
+        context.Response.Headers["X-Frame-Options"] = "DENY";
 
-        // X-XSS-Protection
-        context.Response.Headers.Add("X-XSS-Protection", "1; mode=block");
+        // No X-XSS-Protection: browsers dropped the filter, and it caused leaks of its own. The CSP replaces it.
 
         // Referrer-Policy
-        context.Response.Headers.Add("Referrer-Policy", "no-referrer");
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
 
         // Permissions-Policy
-        context.Response.Headers.Add(
-            "Permissions-Policy",
-            "geolocation=(), microphone=(), camera=()");
+        context.Response.Headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()";
 
         await _next(context);
     }
@@ -297,7 +290,7 @@ app.UseMiddleware<SecurityHeadersMiddleware>();
 ### Anti-Forgery Tokens
 
 ```csharp
-// File: {ApplicationName}.Services.API/Program.cs
+// File: {ApplicationName}.Service.Api/Program.cs
 
 var builder = WebApplication.CreateBuilder(args);
 

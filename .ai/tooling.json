@@ -39,17 +39,17 @@
     },
     {
       "path": ".ai/scripts/migrate-to-ai.py",
-      "sha256": "0d85f5ffb38c4bcc88056cd2869fe9f257d22c641bfc6e397e7bb932efe7b5ee",
+      "sha256": "d4c1cdd548661fb6bb27716260b00d9e095d38907eeb6bcc6cc5be7d90cebfe6",
       "origin": "template"
     },
     {
       "path": ".ai/scripts/sync-agents.py",
-      "sha256": "8280c4f5325da67c7e261d8c3613f3d48c398968ffafb0990787404f1b3e1429",
+      "sha256": "850c404b055d6c65caa38dacf00fc592f6e4ef6049af62c3edd16f8a7b86c01b",
       "origin": "template"
     },
     {
       "path": ".ai/scripts/sync-instructions.py",
-      "sha256": "4df0067c1d63a459ac2ed8c0dfaf5a0f15977de4934845d9e7ccd7cabcf6b491",
+      "sha256": "c4cf6a9642006a5fa07c98dd8786e1183dc58077ffb40ace25f016a4531cf7fe",
       "origin": "template"
     },
     {
@@ -64,7 +64,7 @@
     },
     {
       "path": ".ai/scripts/upgrade-template.py",
-      "sha256": "3515329171e3fc8c4d882a415fc13004191cf6d911d582a85b1cb76c7fd2a8fc",
+      "sha256": "b400cf3a9d877fc327088e9b1fb101858b40626a8ea5de0cec5cc18d2ae896ab",
       "origin": "template"
     },
     {
@@ -74,17 +74,17 @@
     },
     {
       "path": ".ai/tests/QUICK-REFERENCE.md",
-      "sha256": "9e2456373bd3c74c356bef72cc4b15a61d4941619607218eb1aba522431a5be8",
+      "sha256": "6e7e739e0e2ca385c6eced43d71801a90dcba3afbe0d39800b2621ffc0935ddd",
       "origin": "template"
     },
     {
       "path": ".ai/tests/README.md",
-      "sha256": "6a88bb1ee79036f0a3fffda684783942b50ddc2f04eb614f1e4959ceb83769e6",
+      "sha256": "c915ef69c12920d9d446a9a043dd2150dd9e2e91b66a6bea354b53ff796e6bd6",
       "origin": "template"
     },
     {
       "path": ".ai/tests/TESTING-GUIDE.md",
-      "sha256": "aad41cabc969cfcb3bea67b0cf56b7a80f0f221a8c3e6a1902afa26fb1de2c21",
+      "sha256": "ce40cfc5029ed3ef11ecfad5f8e8e9e06985474c0f22ca04c5ab812a1590de2f",
       "origin": "template"
     },
     {
@@ -94,7 +94,7 @@
     },
     {
       "path": ".ai/tests/run-all-tests.sh",
-      "sha256": "8517de78c12fca8b66d8f2dfcf836df08c24a9bf68e6b88a8c4bc4a85f39816a",
+      "sha256": "38d11bc2a0f43af074203ea37fd5c62f6879aea50e8ea9de420dff2ed537512e",
       "origin": "template"
     },
     {
@@ -114,7 +114,7 @@
     },
     {
       "path": ".ai/tests/test_suite.py",
-      "sha256": "6c52d39e127e4fec3a4f89eb75b405038522957be61527712767bb06d27bc62e",
+      "sha256": "b65236f934c4150225fbad41b5b1326c8cc9c15158856cda4df937660078934f",
       "origin": "template"
     },
     {
@@ -129,7 +129,7 @@
     },
     {
       "path": ".ai/tests/validate-copilot.py",
-      "sha256": "f625f97dc1e1ab6c07457b38d0bb7c3a65b002df9f824e3a1a9220e445c4797e",
+      "sha256": "b4fcbf415c680f5cad38a70f0625051440a7063b33e63dfd50ebaa90e6f15ba4",
       "origin": "template"
     },
     {
@@ -149,7 +149,7 @@
     },
     {
       "path": ".ai/tests/validate-settings.py",
-      "sha256": "e4e3d88e5eb925483b08ce2079bcb23fede7704ac6ee94fef82a084b648a7618",
+      "sha256": "a1f8ea27bd3953435cad156c35518f62d33760325eaa93c2a8333f4b3dde1aad",
       "origin": "template"
     },
     {
@@ -184,9 +184,9 @@
     },
     {
       "path": ".ai/tests/validate-upgrade-script.py",
-      "sha256": "04649e2bae7895d8702d5873f41c136947871757b1192122e42d040c5fb983bb",
+      "sha256": "13f33313afb33e612b5e6b56a10ecdc59e1d3722980cfe5a010cf76bbcf720fd",
       "origin": "template"
     }
   ],
-  "ref": "2026.11101.11135"
+  "ref": "2026.11226.10657"
 }

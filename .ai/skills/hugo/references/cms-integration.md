@@ -13,7 +13,6 @@ Complete guide for integrating headless CMS systems with Hugo (Sveltia CMS recom
 ✅ **No npm dependencies** - single CDN script
 ✅ **Local backend** - test CMS locally without Git
 ✅ **YAML frontmatter** - fully compatible
-✅ **No security vulnerabilities** - lightweight, maintained
 ✅ **Active development** - focused on static site generators
 
 ---
@@ -31,7 +30,9 @@ Complete guide for integrating headless CMS systems with Hugo (Sveltia CMS recom
     <title>Content Manager</title>
   </head>
   <body>
-    <script src="https://unpkg.com/@sveltia/cms/dist/sveltia-cms.js" type="module"></script>
+    <!-- Pinned version with Subresource Integrity. After a version change, compute the hash of the new file:
+         curl -fsSL <url> | openssl dgst -sha384 -binary | openssl base64 -A -->
+    <script src="https://unpkg.com/@sveltia/cms@5.8.0/dist/sveltia-cms.js" type="module" integrity="sha384-7XLKe+HfINeeseR02jRDPqKK8EioMkR8boc4Xt3GOBw0k9TTJop4U7sxtV5GLJnj" crossorigin="anonymous"></script>
   </body>
 </html>
 ```
@@ -91,125 +92,33 @@ hugo
 
 ### Production OAuth Setup
 
-Sveltia CMS needs OAuth for GitHub/GitLab authentication in production. Use Cloudflare Workers for OAuth proxy.
+Sveltia CMS needs a GitHub sign-in proxy in production, because the browser cannot hold a client secret. Do not hand-write one. Deploy the maintained [sveltia-cms-auth](https://github.com/sveltia/sveltia-cms-auth) Worker instead. It registers as a GitHub App, so users grant access only to the repositories the app is installed on, not the broad `repo` scope of an OAuth app.
 
-#### Option 1: Cloudflare Workers OAuth Proxy
+#### Option 1: Maintained sveltia-cms-auth Worker
 
-**Create `oauth-proxy/` directory:**
+**1. Deploy the Worker**: Use the Deploy to Cloudflare Workers button in its README, or clone it and run `npx wrangler@4.173.1 deploy`. Note the Worker URL (`https://sveltia-cms-auth.<SUBDOMAIN>.workers.dev`).
 
-```bash
-mkdir oauth-proxy
-cd oauth-proxy
-npm init -y
-npm install hono
-```
+**2. Register a GitHub App**: Follow Step 2 of its README, using the pre-filled link. Set the redirect URI to `<WORKER_URL>/callback`. Grant Contents and Pull requests read and write, and Metadata read-only. Install the app only on the site repository.
 
-**Create `oauth-proxy/src/index.ts`:**
+**3. Set the Worker variables** (Cloudflare dashboard, Settings > Runtime variables and secrets):
 
-```typescript
-import { Hono } from 'hono';
-import { cors } from 'hono/cors';
+- `GITHUB_CLIENT_ID`: Client ID of the GitHub App
+- `GITHUB_CLIENT_SECRET`: Client secret (mark it as secret)
+- `ALLOWED_DOMAINS`: Hostnames of your site, comma-separated, for example `www.example.com, *.example.com`. The Worker releases tokens only to pages served from these hostnames. It is optional in the Worker, but set it: it limits who can use the Worker and receive tokens.
 
-type Bindings = {
-  GITHUB_CLIENT_ID: string;
-  GITHUB_CLIENT_SECRET: string;
-};
-
-const app = new Hono<{ Bindings: Bindings }>();
-
-app.use('/*', cors());
-
-app.get('/auth', (c) => {
-  const githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${c.env.GITHUB_CLIENT_ID}&scope=repo,user`;
-  return c.redirect(githubAuthUrl);
-});
-
-app.get('/callback', async (c) => {
-  const code = c.req.query('code');
-
-  if (!code) {
-    return c.text('No code provided', 400);
-  }
-
-  const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    },
-    body: JSON.stringify({
-      client_id: c.env.GITHUB_CLIENT_ID,
-      client_secret: c.env.GITHUB_CLIENT_SECRET,
-      code,
-    }),
-  });
-
-  const data = await tokenResponse.json();
-
-  // Send token back to admin window
-  return c.html(`
-    <script>
-      if (window.opener) {
-        window.opener.postMessage(
-          'authorization:github:success:${JSON.stringify(data)}',
-          window.location.origin
-        );
-        window.close();
-      }
-    </script>
-  `);
-});
-
-app.get('/success', (c) => {
-  return c.html(`
-    <html>
-      <body>
-        <h1>Success!</h1>
-        <p>You can close this window.</p>
-        <script>
-          if (window.opener) {
-            window.close();
-          }
-        </script>
-      </body>
-    </html>
-  `);
-});
-
-export default app;
-```
-
-**Create `oauth-proxy/wrangler.jsonc`:**
-
-```jsonc
-{
-  "name": "hugo-oauth-proxy",
-  "main": "src/index.ts",
-  "compatibility_date": "2025-01-29"
-}
-```
-
-**Deploy OAuth proxy:**
-
-```bash
-# Set secrets
-npx wrangler secret put GITHUB_CLIENT_ID
-npx wrangler secret put GITHUB_CLIENT_SECRET
-
-# Deploy
-npx wrangler deploy
-```
-
-**Update Sveltia config** (`static/admin/config.yml`):
+**4. Point the CMS at the Worker** in `static/admin/config.yml`:
 
 ```yaml
 backend:
   name: github
   repo: username/repo
   branch: main
-  base_url: https://hugo-oauth-proxy.yourname.workers.dev
-  auth_endpoint: /auth
+  base_url: https://sveltia-cms-auth.yourname.workers.dev
 ```
+
+Commit the config and redeploy the site, then sign in from the production admin page.
+
+> The maintainers now recommend Sveltia CMS Additions (`auth_type: additions`) for new sites. It adds user roles and sign-in without a GitHub account. See https://sveltiacms.app/en/docs/additions.
 
 #### Option 2: GitHub App (Simpler)
 
@@ -309,7 +218,7 @@ Only consider TinaCMS if:
 **1. Install TinaCMS:**
 
 ```bash
-npm install tinacms
+npm install tinacms@3.15.2
 ```
 
 **2. Create `tina/config.ts`:**
@@ -421,9 +330,9 @@ This setup requires:
 - Verify browser console for errors
 
 **Problem: Can't authenticate**
-- Check OAuth proxy is deployed and running
-- Verify GitHub App credentials
-- Check callback URL matches
+- Check the sveltia-cms-auth Worker is deployed and running
+- Verify GitHub App credentials and `ALLOWED_DOMAINS` includes the site hostname
+- Check callback URL matches `<WORKER_URL>/callback`
 
 **Problem: Can't save changes**
 - Verify Git backend configuration

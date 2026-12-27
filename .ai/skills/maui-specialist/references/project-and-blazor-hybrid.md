@@ -1,4 +1,6 @@
 # MAUI Project Structure & Blazor Hybrid
+
+> **Alternative path.** The generated solution is not a Blazor Hybrid app. Its MAUI head is XAML with I-Synergy MVVM, and its web head is plain Razor (see `.ai/skills/maui-blazor/SKILL.md`). The hybrid host below is for a project that chooses BlazorWebView deliberately.
 MAUI solution layout, target frameworks, and hosting Blazor components inside a MAUI app. Load this when scaffolding a MAUI project or setting up Blazor Hybrid.
 
 ## MAUI Project Structure
@@ -74,9 +76,14 @@ public static class MauiProgram
         // API client
         builder.Services.AddHttpClient<I{Entity}ApiClient, {Entity}ApiClient>(client =>
         {
+            // HTTPS only. Debug builds reach the local API over HTTPS; the dev certificate must be trusted on the device
+#if DEBUG
             client.BaseAddress = new Uri(DeviceInfo.Platform == DevicePlatform.Android
-                ? "http://10.0.2.2:5000" // Android emulator
-                : "http://localhost:5000");
+                ? "https://10.0.2.2:5001" // Android emulator
+                : "https://localhost:5001");
+#else
+            client.BaseAddress = new Uri("https://your-api.com");
+#endif
         });
 
         // Data sync

@@ -424,11 +424,15 @@ public class GetCustomerOrdersQueryHandler
         GetCustomerOrdersQuery query,
         IQuerySession session)
     {
+        // Bound the page so one request cannot pull the whole collection
+        var page = Math.Max(query.Page, 1);
+        var pageSize = Math.Clamp(query.PageSize, 1, 100);
+
         var orders = await session.Query<Order>()
             .Where(o => o.CustomerId == query.CustomerId)
             .OrderByDescending(o => o.CreatedAt)
-            .Skip((query.Page - 1) * query.PageSize)
-            .Take(query.PageSize)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync();
 
         var total = await session.Query<Order>()
@@ -437,8 +441,8 @@ public class GetCustomerOrdersQueryHandler
         return new PagedResult<OrderDto>(
             orders.Select(OrderDto.FromEntity),
             total,
-            query.Page,
-            query.PageSize
+            page,
+            pageSize
         );
     }
 }
@@ -459,7 +463,7 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddOpenApi();
 
 // Marten configuration
 builder.Services.AddMarten(opts =>
@@ -483,8 +487,7 @@ var app = builder.Build();
 // Middleware pipeline
 if (app.Environment.IsDevelopment())
 {
-    app.UseSwagger();
-    app.UseSwaggerUI();
+    app.MapOpenApi();
 }
 
 app.UseHttpsRedirection();
@@ -494,11 +497,11 @@ app.MapControllers();
 app.Run();
 ```
 
-#### Configuration (appsettings.json)
+#### Configuration (appsettings.json; keep the password in user secrets)
 ```json
 {
   "ConnectionStrings": {
-    "Postgres": "Host=localhost;Database=myapp;Username=postgres;Password=postgres"
+    "Postgres": "Host=localhost;Database=myapp;Username=postgres"
   },
   "Logging": {
     "LogLevel": {
@@ -571,11 +574,12 @@ opts.Policies.AllMessagesOfType<IPaymentEvent>()
 
 **Key Patterns**:
 
-#### Unit Testing with xUnit
+#### Unit Testing with MSTest
 ```csharp
+[TestClass]
 public class CreateOrderHandlerTests
 {
-    [Fact]
+    [TestMethod]
     public async Task Handle_ValidCommand_CreatesOrder()
     {
         // Arrange
@@ -605,16 +609,37 @@ public class CreateOrderHandlerTests
 
 #### Integration Testing
 ```csharp
-public class OrdersApiTests : IClassFixture<WebApplicationFactory<Program>>
+[TestClass]
+public class OrdersApiTests
 {
-    private readonly HttpClient _client;
+    private static WebApplicationFactory<Program> _factory = null!;
+    private HttpClient _client = null!;
 
-    public OrdersApiTests(WebApplicationFactory<Program> factory)
+    [ClassInitialize]
+    public static void ClassInitialize(TestContext context)
     {
-        _client = factory.CreateClient();
+        _factory = new WebApplicationFactory<Program>();
     }
 
-    [Fact]
+    [ClassCleanup]
+    public static void ClassCleanup()
+    {
+        _factory.Dispose();
+    }
+
+    [TestInitialize]
+    public void Setup()
+    {
+        _client = _factory.CreateClient();
+    }
+
+    [TestCleanup]
+    public void Cleanup()
+    {
+        _client.Dispose();
+    }
+
+    [TestMethod]
     public async Task CreateOrder_ValidRequest_ReturnsCreated()
     {
         // Arrange
@@ -636,7 +661,7 @@ public class OrdersApiTests : IClassFixture<WebApplicationFactory<Program>>
 ## Quality Standards
 
 ### Testing Requirements
-- **Handlers**: ≥80% coverage (xUnit for business logic)
+- **Handlers**: ≥80% coverage (MSTest for business logic)
 - **Controllers**: ≥70% coverage (Integration tests)
 - **Domain Models**: ≥80% coverage (Unit tests)
 - **Overall**: ≥75% coverage (coverlet)
@@ -689,7 +714,7 @@ public class OrdersApiTests : IClassFixture<WebApplicationFactory<Program>>
 4. `handler.template.cs` - Wolverine command/query handler
 5. `event.template.cs` - Event sourcing event
 6. `projection.template.cs` - MartenDB projection
-7. `test.template.cs` - xUnit test
+7. `test.template.cs` - MSTest test
 
 ### Example System
 

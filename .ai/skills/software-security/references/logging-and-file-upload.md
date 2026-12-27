@@ -22,11 +22,12 @@ public sealed class SecurityAuditLogger
             userId, ipAddress);
     }
 
-    public void LogAuthenticationFailure(string email, string ipAddress, string reason)
+    // Never log the submitted email, password or token fragments: log the client and the reason only
+    public void LogAuthenticationFailure(string ipAddress, string reason)
     {
         _logger.LogWarning(
-            "Authentication failed. Email: {Email}, IP: {IpAddress}, Reason: {Reason}",
-            email, ipAddress, reason);
+            "Authentication failed. IP: {IpAddress}, Reason: {Reason}",
+            ipAddress, reason);
     }
 
     public void LogAuthorizationFailure(Guid userId, string resource, string action)
@@ -104,7 +105,7 @@ public sealed class SecureFileUploadService
         var fullPath = Path.GetFullPath(uploadPath);
 
         // Prevent path traversal
-        if (!fullPath.StartsWith(Path.GetFullPath("uploads")))
+        if (!fullPath.StartsWith(Path.GetFullPath("uploads") + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new SecurityException("Invalid file path");
 
         await using var fileStream = new FileStream(fullPath, FileMode.Create);
@@ -121,7 +122,7 @@ public sealed class SecureFileUploadService
     {
         // Check magic bytes (file signature)
         var buffer = new byte[8];
-        stream.Read(buffer, 0, 8);
+        stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false); // Read may return fewer bytes
         stream.Position = 0;
 
         return extension switch

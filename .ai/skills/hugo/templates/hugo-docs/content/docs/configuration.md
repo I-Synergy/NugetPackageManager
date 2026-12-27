@@ -75,7 +75,7 @@ Configure Goldmark (Hugo's markdown processor):
 markup:
   goldmark:
     renderer:
-      unsafe: true  # Allow HTML in markdown
+      unsafe: false  # Raw HTML in Markdown is off; enable only for trusted content
   highlight:
     codeFences: true
     style: monokai

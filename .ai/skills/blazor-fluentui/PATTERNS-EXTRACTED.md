@@ -281,7 +281,7 @@ builder.Services.AddScoped<AppState>();
 
 **Validation Approaches**:
 - Data Annotations (attributes)
-- FluentValidation (custom validators)
+- IValidatableObject (custom validators)
 - Custom validation logic
 
 **Form Events**:
@@ -514,12 +514,33 @@ window.getLocalStorage = (key) => {
 ### Code Patterns
 
 ```csharp
-// Hub
+// Hub (authenticated callers only; requires AddAuthentication). Clients join only the group the server assigns them,
+// and only an administrator may send.
+[Authorize]
 public class NotificationHub : Hub
 {
+    // The claim your token carries for the tenant. Read on the server, never taken from the client.
+    private const string TenantClaim = "organization_id";
+
+    public override async Task OnConnectedAsync()
+    {
+        var tenant = Context.User?.FindFirst(TenantClaim)?.Value;
+        if (tenant is not null)
+            await Groups.AddToGroupAsync(Context.ConnectionId, tenant);
+
+        await base.OnConnectedAsync();
+    }
+
+    [Authorize(Roles = "Administrator")]
     public async Task SendNotification(string message)
     {
-        await Clients.All.SendAsync("ReceiveNotification", message);
+        if (string.IsNullOrWhiteSpace(message) || message.Length > 500)
+            throw new HubException("Message must be 1 to 500 characters.");
+
+        var tenant = Context.User?.FindFirst(TenantClaim)?.Value
+            ?? throw new HubException("The caller has no tenant.");
+
+        await Clients.Group(tenant).SendAsync("ReceiveNotification", Context.User?.Identity?.Name ?? "Unknown", message);
     }
 }
 
@@ -541,7 +562,7 @@ app.MapHub<NotificationHub>("/notificationhub");
             .WithUrl(Navigation.ToAbsoluteUri("/notificationhub"))
             .Build();
 
-        hubConnection.On<string>("ReceiveNotification", (message) =>
+        hubConnection.On<string, string>("ReceiveNotification", (sender, message) =>
         {
             // Handle notification
             StateHasChanged();
@@ -588,15 +609,25 @@ app.MapHub<NotificationHub>("/notificationhub");
 ```csharp
 using Bunit;
 using FluentAssertions;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-public class CounterTests : TestContext
+[TestClass]
+public class CounterTests
 {
-    [Fact]
+    // MSTest owns the name TestContext, so bUnit's context is referenced as Bunit.TestContext
+    private Bunit.TestContext _ctx = null!;
+
+    [TestInitialize]
+    public void Setup() => _ctx = new Bunit.TestContext();
+
+    [TestCleanup]
+    public void Cleanup() => _ctx.Dispose();
+
+    [TestMethod]
     public void Counter_Increments_OnButtonClick()
     {
         // Arrange
-        var cut = RenderComponent<Counter>();
+        var cut = _ctx.RenderComponent<Counter>();
         var button = cut.Find("button");
 
         // Act
@@ -606,12 +637,12 @@ public class CounterTests : TestContext
         cut.Find("p").TextContent.Should().Contain("count: 1");
     }
 
-    [Fact]
+    [TestMethod]
     public void Counter_Calls_Callback_OnIncrement()
     {
         // Arrange
         var callbackInvoked = false;
-        var cut = RenderComponent<Counter>(parameters => parameters
+        var cut = _ctx.RenderComponent<Counter>(parameters => parameters
             .Add(p => p.OnCountChanged, () => callbackInvoked = true));
 
         // Act

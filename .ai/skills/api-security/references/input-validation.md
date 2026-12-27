@@ -6,19 +6,20 @@ Data annotations, `IValidatableObject` custom validation, and file-upload valida
 
 ### Data Annotations
 ```csharp
-public sealed record Create{Entity}Command(
+public sealed record Create{Entity}Command : ICommand<Create{Entity}Response>
+{
     [Required]
     [StringLength(100, MinimumLength = 3)]
     [RegularExpression(@"^[a-zA-Z0-9\s\-]+$", ErrorMessage = "Name contains invalid characters")]
-    string Name,
+    public string Name { get; init; } = string.Empty;
 
     [Range(0.01, 1_000_000)]
-    decimal Amount,
+    public decimal Amount { get; init; }
 
     [DataType(DataType.EmailAddress)]
     [EmailAddress]
-    string NotificationEmail
-) : ICommand<Create{Entity}Response>;
+    public string NotificationEmail { get; init; } = string.Empty;
+}
 ```
 
 ### Custom Validation
@@ -31,8 +32,9 @@ public sealed record Create{Entity}Command(
 {
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        // Sanitize input
-        if (Name.Contains("<script>", StringComparison.OrdinalIgnoreCase))
+        // Allow the characters a name needs. Do not search for "<script>": a blocklist is bypassed easily.
+        // XSS is prevented by encoding on output, which Razor does.
+        if (!Regex.IsMatch(Name, @"^[\p{L}\p{N} '\-]{3,100}\z"))
         {
             yield return new ValidationResult(
                 "Name contains invalid characters",
@@ -73,11 +75,25 @@ app.MapPost("/upload", async (IFormFile file) =>
     if (!allowedContentTypes.Contains(file.ContentType))
         return Results.BadRequest("Invalid content type");
 
-    // Validate file content (not just extension)
+    // Validate file content (not just extension): check the magic bytes
     using var stream = file.OpenReadStream();
-    // Check file signature/magic bytes
+    var header = new byte[4];
+    var headerLength = await stream.ReadAtLeastAsync(header, header.Length, throwOnEndOfStream: false);
+    ReadOnlySpan<byte> signature = header.AsSpan(0, headerLength);
+    var signatureMatches = extension switch
+    {
+        ".pdf" => signature.StartsWith("%PDF"u8),
+        ".png" => signature.StartsWith(new byte[] { 0x89, 0x50, 0x4E, 0x47 }),
+        ".jpg" or ".jpeg" => signature.StartsWith(new byte[] { 0xFF, 0xD8, 0xFF }),
+        _ => false,
+    };
+    if (!signatureMatches)
+        return Results.BadRequest("File content does not match its extension");
 
     // Process file
     return Results.Ok();
-});
+})
+.RequireAuthorization()
+// The server stops reading here. The length check above runs only after the whole body was received.
+.WithMetadata(new RequestSizeLimitAttribute(11 * 1024 * 1024)); // 10 MB file plus the multipart overhead
 ```

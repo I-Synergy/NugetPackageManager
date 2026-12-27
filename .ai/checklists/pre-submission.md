@@ -39,6 +39,8 @@ If no trigger from *When to Convene* in `.ai/reference/council.md` fired, skip t
 ## Code Quality
 
 - [ ] SOLID principles applied
+- [ ] One top-level type per file — no file declares two classes, records, interfaces or enums
+- [ ] Model names and model files carry no `Dto` suffix
 - [ ] Code is immutable where possible (records, init, readonly)
 - [ ] Intention-revealing names used
 - [ ] No null reference warnings
@@ -97,7 +99,7 @@ Attribution vocabulary and severity taxonomy: `.ai/reference/quality-model.md` (
 - [ ] Unit tests for all handlers (MSTest)
 - [ ] Gherkin scenarios for complex flows (Reqnroll)
 - [ ] Integration tests for endpoints
-- [ ] Mocks used appropriately (Moq)
+- [ ] Real providers used; a mock (Moq) only for a narrow external seam, never for `DataContext`
 - [ ] Tests are idempotent
 - [ ] Descriptive test names
 
