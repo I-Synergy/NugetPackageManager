@@ -16,7 +16,8 @@ steps:
       scriptType: 'bash'
       scriptLocation: 'inlineScript'
       inlineScript: |
-        echo "Connection String: $(DbConnectionString)"
+        # DB_CONNECTION is in the environment: use it, never echo it
+        echo "Deploying"
     env:
       DB_CONNECTION: $(DbConnectionString)
 ```
@@ -37,20 +38,27 @@ steps:
 ```csharp
 // Program.cs
 builder.Services.AddHealthChecks()
-    .AddNpgSql(builder.Configuration.GetConnectionString("DefaultConnection")!)
-    .AddRedis(builder.Configuration.GetConnectionString("Redis")!)
+    .AddNpgSql(builder.Configuration.GetConnectionString("DefaultConnection")!, tags: ["ready"])
+    .AddRedis(builder.Configuration.GetConnectionString("Redis")!, tags: ["ready"])
     .AddCheck("self", () => HealthCheckResult.Healthy());
 
-app.MapHealthChecks("/health", new HealthCheckOptions
-{
-    ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse
-});
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("Operators", policy => policy.RequireRole("Operator"));
 
+// Anonymous probes: status only (the default writer omits entry details)
+app.MapHealthChecks("/health");
+
+// "ready" must match a tag above: a predicate that matches no check always reports Healthy
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
-    Predicate = check => check.Tags.Contains("ready"),
-    ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse
+    Predicate = check => check.Tags.Contains("ready")
 });
+
+// Entry names, durations and errors: operators only, not every signed-in user
+app.MapHealthChecks("/health/details", new HealthCheckOptions
+{
+    ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse
+}).RequireAuthorization("Operators");
 
 app.MapHealthChecks("/health/live", new HealthCheckOptions
 {

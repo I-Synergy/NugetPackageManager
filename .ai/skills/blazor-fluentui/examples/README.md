@@ -199,16 +199,15 @@ dotnet run
 1. **Create SignalR Hub** (`Hubs/DataHub.cs`):
 
 ```csharp
-public class DataHub : Hub
-{
-    public async Task SendUpdate(string message)
-    {
-        await Clients.All.SendAsync("ReceiveUpdate", message);
-    }
-}
+// Administrators only (requires AddAuthentication). The hub has no public methods, so a connected client cannot send.
+// Only the server sends, through IHubContext.
+[Authorize(Roles = "Administrator")]
+public class DataHub : Hub;
 ```
 
 2. **Copy example** to `Pages/Dashboard.razor`
+
+   `TokenStore` in the example is your own service that returns the signed-in user's access token. The hub refuses a connection without it.
 
 3. **Add background service** for data generation (`Services/DataGeneratorService.cs`):
 
@@ -223,7 +222,7 @@ public class DataGeneratorService : BackgroundService
         {
             var data = GenerateRandomData();
             await _hubContext.Clients.All.SendAsync("ReceiveData", data);
-            await Task.Delay(2000); // Update every 2 seconds
+            await Task.Delay(2000, stoppingToken); // Update every 2 seconds
         }
     }
 }
@@ -276,7 +275,7 @@ app.MapHub<DataHub>("/datahub");
     protected override async Task OnInitializedAsync()
     {
         hubConnection = new HubConnectionBuilder()
-            .WithUrl(Navigation.ToAbsoluteUri("/datahub"))
+            .WithUrl(Navigation.ToAbsoluteUri("/datahub"), options => options.AccessTokenProvider = TokenStore.GetAccessTokenAsync)
             .WithAutomaticReconnect()
             .Build();
 
@@ -328,16 +327,26 @@ app.MapHub<DataHub>("/datahub");
 ### Automated Testing (bUnit)
 
 ```csharp
-public class TodoAppTests : TestContext
+[TestClass]
+public class TodoAppTests
 {
-    [Fact]
+    // MSTest owns the name TestContext, so bUnit's context is referenced as Bunit.TestContext
+    private Bunit.TestContext _ctx = null!;
+
+    [TestInitialize]
+    public void Setup() => _ctx = new Bunit.TestContext();
+
+    [TestCleanup]
+    public void Cleanup() => _ctx.Dispose();
+
+    [TestMethod]
     public async Task AddTodo_Adds_TodoToList()
     {
         // Arrange
         var mockStorage = new Mock<ILocalStorageService>();
-        Services.AddSingleton(mockStorage.Object);
+        _ctx.Services.AddSingleton(mockStorage.Object);
 
-        var cut = RenderComponent<Todos>();
+        var cut = _ctx.RenderComponent<Todos>();
 
         // Act
         var input = cut.Find("input[type='text']");
@@ -437,7 +446,7 @@ private HubConnection? hubConnection;
 protected override async Task OnInitializedAsync()
 {
     hubConnection = new HubConnectionBuilder()
-        .WithUrl(Navigation.ToAbsoluteUri("/hub"))
+        .WithUrl(Navigation.ToAbsoluteUri("/hub"), options => options.AccessTokenProvider = TokenStore.GetAccessTokenAsync)
         .WithAutomaticReconnect()
         .Build();
 

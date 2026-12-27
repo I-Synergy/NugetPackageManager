@@ -222,7 +222,7 @@ minimal-starter/
 4. ✅ Customize `hugo.yaml`
 5. ✅ Test with `hugo server`
 6. ✅ Build with `hugo --minify`
-7. ✅ Deploy with `npx wrangler deploy`
+7. ✅ Deploy with `npx wrangler@4.173.1 deploy`
 
 ---
 

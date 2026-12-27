@@ -140,7 +140,7 @@ date = 2025-11-04
 **In GitHub Actions:**
 ```yaml
 - name: Setup Hugo
-  uses: peaceiris/actions-hugo@v3
+  uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3
   with:
     hugo-version: '0.152.2'
     extended: true
@@ -412,7 +412,7 @@ Error: failed to transform resource: POSTCSS: failed to transform
 
 **1. Install dependencies:**
 ```bash
-npm install -D postcss postcss-cli autoprefixer tailwindcss
+npm install -D postcss@8.5.35 postcss-cli@12.0.0 autoprefixer@10.7.1 tailwindcss@4.3.5
 ```
 
 **2. Create postcss.config.js:**
@@ -450,7 +450,7 @@ module.exports = {
 **GitHub Actions:**
 ```yaml
 - name: Checkout
-  uses: actions/checkout@v7
+  uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
   with:
     submodules: recursive  # CRITICAL: Must be present
 ```

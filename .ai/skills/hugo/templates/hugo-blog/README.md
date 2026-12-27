@@ -54,7 +54,7 @@ hugo server
 hugo --minify
 
 # Deploy
-npx wrangler deploy
+npx wrangler@4.173.1 deploy
 ```
 
 ---
@@ -160,7 +160,7 @@ hugo-blog/
 4. ✅ Create first post
 5. ✅ Test locally with `hugo server`
 6. ✅ Build with `hugo --minify`
-7. ✅ Deploy with `npx wrangler deploy`
+7. ✅ Deploy with `npx wrangler@4.173.1 deploy`
 8. ✅ Set up GitHub Actions (add CLOUDFLARE_API_TOKEN secret)
 9. ✅ Configure Sveltia CMS OAuth (for production)
 10. ✅ Start blogging!

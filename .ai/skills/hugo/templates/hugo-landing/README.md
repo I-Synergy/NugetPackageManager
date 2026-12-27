@@ -229,7 +229,7 @@ Then add corresponding CSS in `static/css/style.css`.
 2. Build and deploy:
 ```bash
 hugo --minify
-npx wrangler deploy
+npx wrangler@4.173.1 deploy
 ```
 
 ### GitHub Actions (Automatic)
@@ -464,7 +464,7 @@ Add logo image:
 4. ✅ Customize CSS colors and fonts
 5. ✅ Test with `hugo server`
 6. ✅ Build with `hugo --minify`
-7. ✅ Deploy with `npx wrangler deploy`
+7. ✅ Deploy with `npx wrangler@4.173.1 deploy`
 
 ---
 

@@ -3,10 +3,10 @@ Multi-stage .NET Dockerfiles, base-image choice, and production image hardening.
 
 ### Multi-Stage Build for .NET
 ```dockerfile
-# File: src/{ApplicationName}.Services.API/Dockerfile
+# File: src/{ApplicationName}.Service.Api/Dockerfile
 
 # Build stage
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
 # Copy solution and project files
@@ -14,29 +14,32 @@ COPY ["global.json", "./"]
 COPY ["Directory.Build.props", "./"]
 COPY ["Directory.Packages.props", "./"]
 
-# Copy all project files
-COPY ["src/{ApplicationName}.Services.API/{ApplicationName}.Services.API.csproj", "src/{ApplicationName}.Services.API/"]
-COPY ["src/{ApplicationName}.Domain.{Domain}/{ApplicationName}.Domain.{Domain}.csproj", "src/{ApplicationName}.Domain.{Domain}/"]
+# Copy the project files the API references, transitively (flat layout: one project per layer)
+COPY ["src/{ApplicationName}.Service.Api/{ApplicationName}.Service.Api.csproj", "src/{ApplicationName}.Service.Api/"]
+COPY ["src/{ApplicationName}.Services/{ApplicationName}.Services.csproj", "src/{ApplicationName}.Services/"]
+COPY ["src/{ApplicationName}.Domains/{ApplicationName}.Domains.csproj", "src/{ApplicationName}.Domains/"]
+COPY ["src/{ApplicationName}.Models/{ApplicationName}.Models.csproj", "src/{ApplicationName}.Models/"]
+COPY ["src/{ApplicationName}.Data.SqlServer/{ApplicationName}.Data.SqlServer.csproj", "src/{ApplicationName}.Data.SqlServer/"]
 COPY ["src/{ApplicationName}.Data/{ApplicationName}.Data.csproj", "src/{ApplicationName}.Data/"]
-COPY ["src/{ApplicationName}.Entities.{Domain}/{ApplicationName}.Entities.{Domain}.csproj", "src/{ApplicationName}.Entities.{Domain}/"]
-COPY ["src/{ApplicationName}.Models.{Domain}/{ApplicationName}.Models.{Domain}.csproj", "src/{ApplicationName}.Models.{Domain}/"]
+COPY ["src/{ApplicationName}.Entities/{ApplicationName}.Entities.csproj", "src/{ApplicationName}.Entities/"]
+COPY ["src/{ApplicationName}.Common/{ApplicationName}.Common.csproj", "src/{ApplicationName}.Common/"]
 
 # Restore dependencies
-RUN dotnet restore "src/{ApplicationName}.Services.API/{ApplicationName}.Services.API.csproj"
+RUN dotnet restore "src/{ApplicationName}.Service.Api/{ApplicationName}.Service.Api.csproj"
 
 # Copy all source code
 COPY . .
 
 # Build application
-WORKDIR "/src/src/{ApplicationName}.Services.API"
-RUN dotnet build "{ApplicationName}.Services.API.csproj" -c Release -o /app/build
+WORKDIR "/src/src/{ApplicationName}.Service.Api"
+RUN dotnet build "{ApplicationName}.Service.Api.csproj" -c Release -o /app/build
 
 # Publish stage
 FROM build AS publish
-RUN dotnet publish "{ApplicationName}.Services.API.csproj" -c Release -o /app/publish /p:UseAppHost=false
+RUN dotnet publish "{ApplicationName}.Service.Api.csproj" -c Release -o /app/publish /p:UseAppHost=false
 
 # Runtime stage
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app
 
 # Create non-root user
@@ -60,7 +63,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
 EXPOSE 8080
 
 # Entry point
-ENTRYPOINT ["dotnet", "{ApplicationName}.Services.API.dll"]
+ENTRYPOINT ["dotnet", "{ApplicationName}.Service.Api.dll"]
 ```
 
 ### Docker Compose for Local Development
@@ -74,10 +77,11 @@ services:
     container_name: {applicationname}-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in a git-ignored .env file}
       POSTGRES_DB: ${POSTGRES_DB:-{applicationname}}
     ports:
-      - "5432:5432"
+      # Loopback only: local development, never all interfaces
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -90,7 +94,7 @@ services:
     image: redis:7-alpine
     container_name: {applicationname}-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -102,12 +106,12 @@ services:
   api:
     build:
       context: .
-      dockerfile: src/{ApplicationName}.Services.API/Dockerfile
+      dockerfile: src/{ApplicationName}.Service.Api/Dockerfile
     container_name: {applicationname}-api
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
       - ASPNETCORE_URLS=http://+:8080
-      - ConnectionStrings__DefaultConnection=Host=postgres;Database={applicationname};Username=postgres;Password=postgres
+      - ConnectionStrings__DefaultConnection=Host=postgres;Database={applicationname};Username=postgres;Password=${POSTGRES_PASSWORD}
       - ConnectionStrings__Redis=redis:6379
     ports:
       - "5000:8080"

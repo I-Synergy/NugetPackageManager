@@ -1,7 +1,7 @@
 ---
 name: blazor-fluentui
 description: >-
-  Production-ready Blazor patterns exactly as implemented inside the I-Synergy Framework UI (View<TViewModel>, ConfigureServices bootstrapper, CommonServices, Dialog/Navigation services). Use when building or debugging I-Synergy Blazor UI with View<TViewModel>, the ConfigureServices bootstrapper, CommonServices, or the Dialog/Navigation services.
+  OPTIONAL ADD-ON, not used by the generated web head. Reference for the I-Synergy Framework Blazor UI library (View<TViewModel>, ConfigureServices bootstrapper, CommonServices, Dialog/Navigation services) and Microsoft Fluent UI. Load only when a solution deliberately adds Fluent UI components; the generated head is plain Razor described in ui-blazor. Use when building or debugging I-Synergy Blazor UI with View<TViewModel>, the ConfigureServices bootstrapper, CommonServices, or the Dialog/Navigation services.
 version: 2026.02.10
 sources:
   - src/ISynergy.Framework.UI.Blazor
@@ -12,6 +12,10 @@ sources:
   - samples/Sample.WPF
 license: See license.md in repository root
 ---
+
+> **Optional add-on.** The generated web head (`NugetPackageManager.App.Web`) is plain Razor with no component library, and it does not use `View<TViewModel>` or the I-Synergy `ConfigureServices` bootstrapper. Read this file only when a solution adds Microsoft Fluent UI components. The I-Synergy-specific sections below describe the I-Synergy Blazor UI library, which is a separate design; see `.ai/skills/ui-blazor/SKILL.md` for the generated head.
+
+> **Scope.** Everything below this line documents the I-Synergy Blazor UI library. It is not the architecture of `NugetPackageManager.App.Web`, and no rule in `AGENTS.md` requires `View<TViewModel>`; for the generated head read `.ai/skills/ui-blazor/SKILL.md` first.
 
 # I-Synergy Framework Blazor Skill (SKILL.md)
 
@@ -701,32 +705,35 @@ builder.Services.AddScoped<AppState>();
 
 ---
 
-### FluentValidation
+### Custom Validation with IValidatableObject
 
 ```csharp
-// Install: FluentValidation.Blazor
-using FluentValidation;
+using System.ComponentModel.DataAnnotations;
 
-public class PersonValidator : AbstractValidator<Person>
+public class Person : IValidatableObject
 {
-    public PersonValidator()
+    [Required]
+    [MaxLength(100)]
+    public string Name { get; set; } = "";
+
+    [Range(0, 150)]
+    public int Age { get; set; }
+
+    [Required]
+    [EmailAddress]
+    public string Email { get; set; } = "";
+
+    // Cross-field rules go here; attributes cover single properties
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        RuleFor(x => x.Name)
-            .NotEmpty().WithMessage("Name is required")
-            .MaximumLength(100);
-
-        RuleFor(x => x.Age)
-            .InclusiveBetween(0, 150);
-
-        RuleFor(x => x.Email)
-            .NotEmpty()
-            .EmailAddress();
+        if (Age < 18 && Email.EndsWith("@corp.example", StringComparison.OrdinalIgnoreCase))
+            yield return new ValidationResult("Corporate accounts must be 18 or older", new[] { nameof(Age) });
     }
 }
 
 // Component
 <EditForm Model="@person" OnValidSubmit="HandleValidSubmit">
-    <FluentValidationValidator />
+    <DataAnnotationsValidator />
     <ValidationSummary />
     @* Form fields *@
 </EditForm>
@@ -1024,29 +1031,83 @@ dotNetHelper.invokeMethodAsync('CallMeFromJS', 'Hello');
 ### Hub Definition
 
 ```csharp
+// Abstractions/IGroupMembershipService.cs
+// Decides, on the server, which groups a user belongs to (for example from tenant or role data). The client never decides.
+public interface IGroupMembershipService
+{
+    Task<bool> IsMemberAsync(string userId, string groupName, CancellationToken cancellationToken = default);
+}
+
 // NotificationHub.cs
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
-public class NotificationHub : Hub
+// Authenticated callers only (requires AddAuthentication). The sender and the user are taken from the connection, never from the client.
+[Authorize]
+public class NotificationHub(IGroupMembershipService memberships) : Hub
 {
-    public async Task SendNotification(string user, string message)
+    private const int MaxGroupNameLength = 64;
+
+    // The claim your token carries for the tenant. Read on the server, never taken from the client.
+    private const string TenantClaim = "organization_id";
+
+    public override async Task OnConnectedAsync()
     {
-        await Clients.All.SendAsync("ReceiveNotification", user, message);
+        var tenant = Context.User?.FindFirst(TenantClaim)?.Value;
+        if (tenant is not null)
+            await Groups.AddToGroupAsync(Context.ConnectionId, tenant);
+
+        await base.OnConnectedAsync();
     }
 
+    // Only an administrator may notify a whole tenant, and only the administrator's own tenant.
+    [Authorize(Roles = "Administrator")]
+    public async Task SendNotification(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message) || message.Length > 500)
+            throw new HubException("Message must be 1 to 500 characters.");
+
+        var tenant = Context.User?.FindFirst(TenantClaim)?.Value
+            ?? throw new HubException("The caller has no tenant.");
+
+        var sender = Context.User?.Identity?.Name ?? "Unknown";
+        await Clients.Group(tenant).SendAsync("ReceiveNotification", sender, message);
+    }
+
+    // Adds the caller to a group only when the server says the caller is a member. Any other name is refused.
     public async Task JoinGroup(string groupName)
     {
-        await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
+        await RequireMembershipAsync(groupName);
+        await Groups.AddToGroupAsync(Context.ConnectionId, groupName, Context.ConnectionAborted);
     }
 
+    // Membership is checked on every send, not only at join, so a member who is removed cannot keep posting.
     public async Task SendToGroup(string groupName, string message)
     {
+        if (string.IsNullOrWhiteSpace(message) || message.Length > 500)
+            throw new HubException("Message must be 1 to 500 characters.");
+
+        await RequireMembershipAsync(groupName);
         await Clients.Group(groupName).SendAsync("ReceiveMessage", message);
+    }
+
+    private async Task RequireMembershipAsync(string groupName)
+    {
+        var userId = Context.UserIdentifier;
+        if (string.IsNullOrWhiteSpace(userId)
+            || string.IsNullOrWhiteSpace(groupName)
+            || groupName.Length > MaxGroupNameLength
+            || !await memberships.IsMemberAsync(userId, groupName, Context.ConnectionAborted))
+        {
+            // The reason is not sent to the client: it would tell a caller which group names exist.
+            throw new HubException("You cannot use that group.");
+        }
     }
 }
 
 // Program.cs
 builder.Services.AddSignalR();
+builder.Services.AddScoped<IGroupMembershipService, GroupMembershipService>();   // implementation lives with the data project
 app.MapHub<NotificationHub>("/notificationhub");
 ```
 
@@ -1085,11 +1146,12 @@ app.MapHub<NotificationHub>("/notificationhub");
         await hubConnection.StartAsync();
     }
 
+    // The hub refuses this call unless the caller is an administrator
     private async Task SendNotification()
     {
         if (hubConnection is not null)
         {
-            await hubConnection.SendAsync("SendNotification", "User", "Hello!");
+            await hubConnection.SendAsync("SendNotification", "Hello!");
         }
     }
 
@@ -1112,25 +1174,35 @@ app.MapHub<NotificationHub>("/notificationhub");
 ```csharp
 using Bunit;
 using FluentAssertions;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-public class CounterTests : TestContext
+[TestClass]
+public class CounterTests
 {
-    [Fact]
+    // MSTest owns the name TestContext, so bUnit's context is referenced as Bunit.TestContext
+    private Bunit.TestContext _ctx = null!;
+
+    [TestInitialize]
+    public void Setup() => _ctx = new Bunit.TestContext();
+
+    [TestCleanup]
+    public void Cleanup() => _ctx.Dispose();
+
+    [TestMethod]
     public void Counter_StartsAtZero()
     {
         // Arrange & Act
-        var cut = RenderComponent<Counter>();
+        var cut = _ctx.RenderComponent<Counter>();
 
         // Assert
         cut.Find("p").TextContent.Should().Contain("count: 0");
     }
 
-    [Fact]
+    [TestMethod]
     public void Counter_Increments_OnButtonClick()
     {
         // Arrange
-        var cut = RenderComponent<Counter>();
+        var cut = _ctx.RenderComponent<Counter>();
         var button = cut.Find("button");
 
         // Act
@@ -1147,11 +1219,11 @@ public class CounterTests : TestContext
 ### Testing with Parameters
 
 ```csharp
-[Fact]
+[TestMethod]
 public void Component_Renders_WithParameters()
 {
     // Arrange & Act
-    var cut = RenderComponent<MyComponent>(parameters => parameters
+    var cut = _ctx.RenderComponent<MyComponent>(parameters => parameters
         .Add(p => p.Title, "Test Title")
         .Add(p => p.Count, 5));
 
@@ -1166,12 +1238,12 @@ public void Component_Renders_WithParameters()
 ### Testing EventCallbacks
 
 ```csharp
-[Fact]
+[TestMethod]
 public void Component_Invokes_Callback()
 {
     // Arrange
     var callbackInvoked = false;
-    var cut = RenderComponent<MyComponent>(parameters => parameters
+    var cut = _ctx.RenderComponent<MyComponent>(parameters => parameters
         .Add(p => p.OnClick, () => callbackInvoked = true));
 
     // Act
@@ -1187,17 +1259,17 @@ public void Component_Invokes_Callback()
 ### Testing with Services
 
 ```csharp
-[Fact]
+[TestMethod]
 public void Component_Uses_InjectedService()
 {
     // Arrange
     var mockService = new Mock<IDataService>();
     mockService.Setup(s => s.GetData()).Returns(new List<Item> { new() { Name = "Test" } });
 
-    Services.AddSingleton(mockService.Object);
+    _ctx.Services.AddSingleton(mockService.Object);
 
     // Act
-    var cut = RenderComponent<DataComponent>();
+    var cut = _ctx.RenderComponent<DataComponent>();
 
     // Assert
     cut.FindAll("li").Should().HaveCount(1);

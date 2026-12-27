@@ -6,6 +6,8 @@
     <title>Content Manager</title>
   </head>
   <body>
-    <script src="https://unpkg.com/@sveltia/cms/dist/sveltia-cms.js" type="module"></script>
+    <!-- Pinned version with Subresource Integrity. After a version change, compute the hash of the new file:
+         curl -fsSL <url> | openssl dgst -sha384 -binary | openssl base64 -A -->
+    <script src="https://unpkg.com/@sveltia/cms@5.8.0/dist/sveltia-cms.js" type="module" integrity="sha384-7XLKe+HfINeeseR02jRDPqKK8EioMkR8boc4Xt3GOBw0k9TTJop4U7sxtV5GLJnj" crossorigin="anonymous"></script>
   </body>
 </html>

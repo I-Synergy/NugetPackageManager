@@ -407,7 +407,7 @@ await builder.Build().RunAsync();
     <ErrorContent Context="exception">
         <div class="error-message">
             <h3>Something went wrong</h3>
-            <p>@exception.Message</p>
+            <p>An unexpected error occurred. Please try again.</p>
             <button @onclick="Recover">Try Again</button>
         </div>
     </ErrorContent>
@@ -677,7 +677,10 @@ public static class CounterReducers
 builder.Services.AddFluxor(options =>
 {
     options.ScanAssemblies(typeof(Program).Assembly);
-    options.UseReduxDevTools();
+
+    // DevTools expose the full state to anyone with the browser extension: development only
+    if (builder.Environment.IsDevelopment())
+        options.UseReduxDevTools();
 });
 
 // Component
@@ -837,7 +840,7 @@ public class UniqueEmailAttribute : ValidationAttribute
 {
     protected override ValidationResult? IsValid(object? value, ValidationContext validationContext)
     {
-        // Note: For async validation, use FluentValidation instead
+        // Note: keep attribute checks synchronous; run async uniqueness checks in the handler
         if (value is string email)
         {
             var userService = validationContext.GetService<IUserService>();
@@ -853,27 +856,8 @@ public class UniqueEmailAttribute : ValidationAttribute
     }
 }
 
-// FluentValidation (better for async)
-public class UserValidator : AbstractValidator<User>
-{
-    private readonly IUserService userService;
-
-    public UserValidator(IUserService userService)
-    {
-        this.userService = userService;
-
-        RuleFor(x => x.Email)
-            .NotEmpty()
-            .EmailAddress()
-            .MustAsync(BeUniqueEmail)
-            .WithMessage("Email already exists");
-    }
-
-    private async Task<bool> BeUniqueEmail(string email, CancellationToken cancellationToken)
-    {
-        return !await userService.EmailExistsAsync(email);
-    }
-}
+// Async uniqueness checks belong in the command handler, which returns a conflict result.
+// Keep validation attributes synchronous.
 ```
 
 ---
@@ -1247,23 +1231,22 @@ window.stopMonitoring = () => {
 
 ### JWT Authentication (Blazor Server)
 
+Tokens are issued by OpenIddict in the identity service (authorization code flow with PKCE). The API only validates them, so no signing secret is configured here. Packages: `OpenIddict.Validation.AspNetCore` and `OpenIddict.Validation.SystemNetHttp`. OpenIddict keeps the JWT claim names: read the user id from `sub`, not from `ClaimTypes.NameIdentifier`.
+
 ```csharp
 // Program.cs
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
+builder.Services.AddOpenIddict()
+    .AddValidation(options =>
     {
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidateAudience = true,
-            ValidateLifetime = true,
-            ValidateIssuerSigningKey = true,
-            ValidIssuer = builder.Configuration["Jwt:Issuer"],
-            ValidAudience = builder.Configuration["Jwt:Audience"],
-            IssuerSigningKey = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!))
-        };
+        options.SetIssuer(builder.Configuration["Identity:Authority"]
+            ?? throw new InvalidOperationException("Identity:Authority is required."));
+        options.AddAudiences(builder.Configuration["Identity:Audience"]
+            ?? throw new InvalidOperationException("Identity:Audience is required."));
+        options.UseSystemNetHttp();
+        options.UseAspNetCore();
     });
+
+builder.Services.AddAuthentication(OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme);
 
 builder.Services.AddAuthorization(options =>
 {

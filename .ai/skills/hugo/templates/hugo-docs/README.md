@@ -224,7 +224,7 @@ layouts/
 2. Build and deploy:
 ```bash
 hugo --minify
-npx wrangler deploy
+npx wrangler@4.173.1 deploy
 ```
 
 ### GitHub Actions (Automatic)
@@ -417,7 +417,7 @@ git submodule update --init --recursive
 5. ✅ Add your logo to `static/logo.png`
 6. ✅ Test with `hugo server`
 7. ✅ Build with `hugo --minify`
-8. ✅ Deploy with `npx wrangler deploy`
+8. ✅ Deploy with `npx wrangler@4.173.1 deploy`
 
 ---
 

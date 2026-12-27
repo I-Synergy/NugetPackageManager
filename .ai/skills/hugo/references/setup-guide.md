@@ -28,7 +28,7 @@ docker run --rm -it -v $(pwd):/src klakegg/hugo:ext-alpine
 
 **Method 4: NPM Wrapper** (not recommended, may lag behind)
 ```bash
-npm install -g hugo-bin
+npm install -g hugo-bin@0.170.3
 ```
 
 **Verification:**
@@ -341,7 +341,7 @@ hugo --minify -b $CF_PAGES_URL
 hugo --minify
 
 # Deploy to Workers
-npx wrangler deploy
+npx wrangler@4.173.1 deploy
 ```
 
 **GitHub Actions (Automated):**
@@ -357,15 +357,15 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive  # Important for theme submodules!
 
       - name: Setup Hugo
-        uses: peaceiris/actions-hugo@v3
+        uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3
         with:
           hugo-version: '0.152.2'
           extended: true
@@ -374,7 +374,7 @@ jobs:
         run: hugo --minify
 
       - name: Deploy to Cloudflare Workers
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 ```
