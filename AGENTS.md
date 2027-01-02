@@ -301,7 +301,12 @@ After every code change:
   `.reasonix/skills`, `.reasonix/agents`) are junctions created by
   `.ai/scripts/sync-platforms.py` from the clients selected in `.ai/ai.json`, and are
   gitignored. Never edit them directly; edit `.ai/`.
-- Scratch files go in `.ai/tmp/` (gitignored), never in the repository root or `/tmp`.
+- Small scratch files go in `.ai/tmp/` (gitignored), never in the repository root or `/tmp`.
+- **Clean up:** on the user's computer, remove the worktrees, clones and test folders you made as
+  soon as their work is merged or dropped, without being asked. Never remove uncommitted or
+  unpushed work, or a folder that the user or another session made. Put trial builds in a
+  temporary folder outside the project folders. Details: `.ai/reference/operational-rules.md`,
+  Cleaning Up.
 - Upgrade from the template with:
   `python .ai/scripts/upgrade-template.py --source <template-repo> --target .`
   Project-owned paths (`session-context.md`, `project/`, `progress/`, `completed/`, `plans/`,
