@@ -292,7 +292,7 @@
     "minimatch@^9.0.5": "^11.0.9",
     "minimatch@^10.2.2": "^11.0.9",
     "diff": "8.0.4",
-    "@azure/msal-node": "7.2.5",
+    "@azure/msal-node": "7.2.6",
     "@azure/identity": "4.14.1"
   },
   "dependencies": {
